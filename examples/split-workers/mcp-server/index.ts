@@ -135,6 +135,100 @@ function createServer() {
     },
   );
 
+  server.registerTool(
+    'unfaded_channel_analytics',
+    {
+      description:
+        'Read YouTube channel analytics for the last 28 complete days: views, watch time, average view duration, subscribers gained and lost.',
+    },
+    async () => {
+      if (!props?.googleAccessToken) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'Google access token is missing. Please reconnect Google.',
+            },
+          ],
+        };
+      }
+
+      const endDate = new Date();
+      endDate.setUTCDate(endDate.getUTCDate() - 2);
+
+      const startDate = new Date(endDate);
+      startDate.setUTCDate(startDate.getUTCDate() - 27);
+
+      const formatDate = (date: Date) =>
+        date.toISOString().slice(0, 10);
+
+      const params = new URLSearchParams({
+        ids: 'channel==MINE',
+        startDate: formatDate(startDate),
+        endDate: formatDate(endDate),
+        metrics:
+          'views,estimatedMinutesWatched,averageViewDuration,subscribersGained,subscribersLost',
+      });
+
+      const response = await fetch(
+        `https://youtubeanalytics.googleapis.com/v2/reports?${params}`,
+        {
+          headers: {
+            Authorization: `Bearer ${props.googleAccessToken}`,
+          },
+        },
+      );
+
+      if (!response.ok) {
+        const error = await response.text();
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `YouTube Analytics API error (${response.status}): ${error}`,
+            },
+          ],
+        };
+      }
+
+      const result = await response.json<{
+        columnHeaders?: Array<{
+          name: string;
+          type: string;
+        }>;
+        rows?: Array<Array<string | number>>;
+      }>();
+
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                account: props.email,
+                period: {
+                  startDate: formatDate(startDate),
+                  endDate: formatDate(endDate),
+                  days: 28,
+                },
+                units: {
+                  estimatedMinutesWatched: 'minutes',
+                  averageViewDuration: 'seconds',
+                },
+                headers: result.columnHeaders ?? [],
+                analytics: result.rows ?? [],
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
+    },
+  );
+
   return server;
 }
 
