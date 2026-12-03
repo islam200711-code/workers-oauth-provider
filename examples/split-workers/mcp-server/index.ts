@@ -26,7 +26,7 @@ interface Env {
 function createServer() {
   const server = new McpServer({
     name: 'UNFADED Channel Manager',
-    version: '1.0.0',
+    version: '1.1.0',
   });
 
   const props = getMcpAuthContext()?.props as AuthProps;
@@ -49,6 +49,90 @@ function createServer() {
         },
       ],
     }),
+  );
+
+  server.registerTool(
+    'unfaded_list_channels',
+    {
+      description:
+        'Read the YouTube channels belonging to the authenticated Google account, including channel ID, name, handle, subscribers, views, and video count.',
+    },
+    async () => {
+      if (!props?.googleAccessToken) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'Google access token is missing. Please reconnect Google.',
+            },
+          ],
+        };
+      }
+
+      const response = await fetch(
+        'https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true',
+        {
+          headers: {
+            Authorization: `Bearer ${props.googleAccessToken}`,
+          },
+        },
+      );
+
+      if (!response.ok) {
+        const error = await response.text();
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `YouTube API error (${response.status}): ${error}`,
+            },
+          ],
+        };
+      }
+
+      const result = await response.json<{
+        items?: Array<{
+          id: string;
+          snippet?: {
+            title?: string;
+            customUrl?: string;
+          };
+          statistics?: {
+            subscriberCount?: string;
+            viewCount?: string;
+            videoCount?: string;
+          };
+        }>;
+      }>();
+
+      const channels = (result.items ?? []).map((channel) => ({
+        channelId: channel.id,
+        channelName: channel.snippet?.title ?? 'Unknown',
+        handle: channel.snippet?.customUrl ?? 'Not available',
+        subscribers: channel.statistics?.subscriberCount ?? 'Hidden',
+        totalViews: channel.statistics?.viewCount ?? 'Not available',
+        videoCount: channel.statistics?.videoCount ?? 'Not available',
+      }));
+
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                account: props.email,
+                channelCount: channels.length,
+                channels,
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
+    },
   );
 
   return server;
