@@ -3,7 +3,10 @@
   "$schema": "../../../node_modules/wrangler/config-schema.json",
   "name": "unfaded-mcp-server",
   "main": "index.ts",
-  "compatibility_date": "2026-07-29",
+  "compatibility_date": "2026-12-02",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
   "workers_dev": true,
   "services": [
     {
