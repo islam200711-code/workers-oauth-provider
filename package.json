@@ -29,6 +29,8 @@
     "prettier": "prettier -w ."
   },
   "devDependencies": {
+    "agents": "0.34.1",
+    "@modelcontextprotocol/server": "2.3.1",
     "@changesets/changelog-github": "^0.5.2",
     "@changesets/cli": "^2.29.8",
     "@cloudflare/workers-types": "^5.20260730.1",
