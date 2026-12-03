@@ -290,8 +290,12 @@ async function googleCallback(
   );
 
   if (!tokenResponse.ok) {
-    return page('Google token error', 'Could not exchange Google authorization code.');
-  }
+  const errorDetails = await tokenResponse.text();
+  return page(
+    'Google token error',
+    `Google returned HTTP ${tokenResponse.status}: ${errorDetails}`,
+  );
+}
 
   const tokens = await tokenResponse.json<{
     access_token: string;
