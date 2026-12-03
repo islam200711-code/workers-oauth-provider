@@ -11,6 +11,14 @@ import {
   createMcpHandler,
   getMcpAuthContext,
 } from 'agents/mcp/server';
+import {
+  estimateVideoFormat,
+  isUnsupportedImpressionMetricError,
+  parseGoogleApiError,
+  parseIsoDurationToSeconds,
+  SHORTS_THREE_MINUTE_RULE_DATE,
+  type GoogleApiErrorDetails,
+} from './video-format';
 
 interface AuthProps {
   userId: string;
@@ -2005,7 +2013,7 @@ if (allVideoIds.length > 0) {
     'unfaded_video_performance_diagnoser',
     {
       description:
-        'Diagnose the performance of a video owned by the authenticated UNFADED YouTube channel. Retrieve available video analytics metrics and provide Claude with structured diagnostic guidance to identify possible strengths, weaknesses and next actions. Missing metrics must never be invented.',
+        'Diagnose the performance of a video owned by the authenticated UNFADED YouTube channel. Retrieve available video analytics metrics, the video duration and publish date, an estimated format with a confidence level (output format is "long", "short" or "unknown" when it cannot be determined; the optional format input accepts only "long" or "short"), and provide Claude with structured diagnostic guidance to identify possible strengths, weaknesses and next actions. Missing metrics must never be invented.',
       inputSchema: {
         videoId: z
           .string()
@@ -2024,7 +2032,9 @@ if (allVideoIds.length > 0) {
         format: z
           .enum(['long', 'short'])
           .optional()
-          .describe('Video format: long documentary or YouTube Short'),
+          .describe(
+            'Optional override: long documentary or YouTube Short. When omitted, the format is estimated from the video duration and publish date.',
+          ),
       },
     },
     async ({ videoId, startDate, endDate, format }) => {
@@ -2084,6 +2094,78 @@ if (allVideoIds.length > 0) {
         };
       }
 
+      // Video duration and publish date from the YouTube Data API, used to
+      // estimate the format. A failure here never stops the diagnosis.
+      let videoDetails: {
+        title: string | null;
+        publishedAt: string | null;
+        duration: string | null;
+        durationSeconds: number | null;
+      } | null = null;
+      let videoDetailsStatus = 'Returned by YouTube Data API';
+      let videoDetailsError: GoogleApiErrorDetails | null = null;
+
+      try {
+        const detailsResponse = await fetch(
+          `https://www.googleapis.com/youtube/v3/videos?${new URLSearchParams({
+            part: 'contentDetails,snippet',
+            id: videoId,
+          })}`,
+          {
+            headers: {
+              Authorization: `Bearer ${props.googleAccessToken}`,
+            },
+          },
+        );
+
+        if (detailsResponse.ok) {
+          const detailsData = await detailsResponse.json<{
+            items?: Array<{
+              snippet?: { title?: string; publishedAt?: string };
+              contentDetails?: { duration?: string };
+            }>;
+          }>();
+          const item = detailsData.items?.[0];
+          if (item) {
+            const duration = item.contentDetails?.duration ?? null;
+            videoDetails = {
+              title: item.snippet?.title ?? null,
+              publishedAt: item.snippet?.publishedAt ?? null,
+              duration,
+              durationSeconds: parseIsoDurationToSeconds(duration),
+            };
+            if (videoDetails.durationSeconds === null) {
+              videoDetailsStatus =
+                'Video found, but its duration was missing or could not be parsed';
+            }
+          } else {
+            videoDetailsStatus =
+              'YouTube Data API returned no video for this ID (it may be private, deleted or the ID may be wrong)';
+          }
+        } else {
+          videoDetailsError = parseGoogleApiError(
+            detailsResponse.status,
+            await detailsResponse.text(),
+          );
+          videoDetailsStatus = `YouTube Data API error (${detailsResponse.status})`;
+        }
+      } catch (error) {
+        videoDetailsStatus = `Request to YouTube Data API failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`;
+      }
+
+      const formatEstimate = estimateVideoFormat(
+        videoDetails?.durationSeconds ?? null,
+        videoDetails?.publishedAt,
+      );
+      const resolvedFormat = format ?? formatEstimate.estimatedFormat;
+      const formatSource = format
+        ? 'user'
+        : formatEstimate.estimatedFormat === 'unknown'
+          ? 'unavailable'
+          : 'estimated';
+
       const baseParams = {
         ids: 'channel==MINE',
         startDate: from,
@@ -2139,22 +2221,34 @@ if (allVideoIds.length > 0) {
       let impressionMetrics: Record<string, string | number> | null = null;
       let impressionMetricsStatus =
         'Not available or not returned by YouTube Analytics';
+      let impressionMetricsError: GoogleApiErrorDetails | null = null;
+      let impressionMetricsAlternative: string | null = null;
 
-      const impressionParams = new URLSearchParams({
+      const impressionQuery = {
         ...baseParams,
         metrics: 'impressions,impressionClickThroughRate',
-      });
+      };
+      const impressionParams = new URLSearchParams(impressionQuery);
 
-      const impressionResponse = await fetch(
-        `https://youtubeanalytics.googleapis.com/v2/reports?${impressionParams}`,
-        {
-          headers: {
-            Authorization: `Bearer ${props.googleAccessToken}`,
+      let impressionResponse: Response | null = null;
+      try {
+        impressionResponse = await fetch(
+          `https://youtubeanalytics.googleapis.com/v2/reports?${impressionParams}`,
+          {
+            headers: {
+              Authorization: `Bearer ${props.googleAccessToken}`,
+            },
           },
-        },
-      );
+        );
+      } catch (error) {
+        impressionMetricsStatus = `Request to YouTube Analytics failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`;
+      }
 
-      if (impressionResponse.ok) {
+      if (!impressionResponse) {
+        // Network failure; status already set above.
+      } else if (impressionResponse.ok) {
         const impressionData = await impressionResponse.json<{
           columnHeaders?: Array<{ name: string; type: string }>;
           rows?: Array<Array<string | number>>;
@@ -2175,8 +2269,18 @@ if (allVideoIds.length > 0) {
             'The API returned no impression metric rows for this period';
         }
       } else {
-        impressionMetricsStatus =
-          `Unavailable from the API for this report (${impressionResponse.status})`;
+        impressionMetricsError = parseGoogleApiError(
+          impressionResponse.status,
+          await impressionResponse.text(),
+        );
+        if (isUnsupportedImpressionMetricError(impressionMetricsError)) {
+          impressionMetricsStatus =
+            'Not supported: the YouTube Analytics API rejected the impression metrics for this query (see impressionMetricsError for Google\'s exact message). No impression or CTR values are reported.';
+          impressionMetricsAlternative =
+            'Recommendation only (not integrated in this tool): thumbnail impressions and impressions CTR are available through the YouTube Reporting API report channel_reach_basic_a1 (fields video_thumbnail_impressions and video_thumbnail_impressions_ctr), or in YouTube Studio. The Reporting API needs a separate integration: a reporting job must be created first, and reports are generated daily as bulk files to download, not as an on-demand query.';
+        } else {
+          impressionMetricsStatus = `YouTube Analytics API error (${impressionResponse.status}); see impressionMetricsError for Google's exact message. No impression or CTR values are reported.`;
+        }
       }
 
       return {
@@ -2188,7 +2292,18 @@ if (allVideoIds.length > 0) {
                 tool: 'UNFADED Video Performance Diagnoser',
                 account: props.email,
                 videoId,
-                format: format ?? 'long',
+                format: resolvedFormat,
+                formatSource,
+                formatConfidence: format
+                  ? 'user_provided'
+                  : formatEstimate.formatConfidence,
+                formatEstimate: {
+                  ...formatEstimate,
+                  note: `Estimated from duration and publish date only. A Short also requires a square or vertical aspect ratio, which the YouTube API does not expose; uploads before ${SHORTS_THREE_MINUTE_RULE_DATE} were limited to 60 seconds, later uploads to 180 seconds.`,
+                },
+                videoDetails,
+                videoDetailsStatus,
+                videoDetailsError,
                 period: {
                   startDate: from,
                   endDate: to,
@@ -2196,6 +2311,12 @@ if (allVideoIds.length > 0) {
                 coreAnalytics: coreRows,
                 impressionMetrics,
                 impressionMetricsStatus,
+                impressionMetricsError,
+                impressionMetricsRequest: {
+                  endpoint: 'https://youtubeanalytics.googleapis.com/v2/reports',
+                  query: impressionQuery,
+                },
+                impressionMetricsAlternative,
                 units: {
                   estimatedMinutesWatched: 'minutes',
                   averageViewDuration: 'seconds',
@@ -2212,7 +2333,9 @@ if (allVideoIds.length > 0) {
                   'Do not assume a low view count means the thumbnail or title is weak without considering impressions and traffic context.',
                   'Do not assume low retention is caused by the hook without access to a retention graph or supporting evidence.',
                   'Assess subscriber gains and losses in relation to views, but avoid claiming causation.',
-                  'For long videos, consider whether average view duration is meaningful relative to the video length; request video duration if it is not supplied.',
+                  'For long videos, consider whether average view duration is meaningful relative to the video length (videoDetails.durationSeconds); request video duration if it is not supplied.',
+                  'Treat the format as an estimate unless formatSource is "user"; mention formatConfidence when it is low or none.',
+                  'The format field is "long", "short" or "unknown"; when it is "unknown", do not apply Short-specific or long-specific interpretations and say the format could not be determined.',
                   'For Shorts, interpret average view duration and average view percentage carefully, including possible replay effects.',
                   'Identify the strongest observed performance signal and the weakest observed signal.',
                   'Provide up to three plausible causes for weak performance, clearly labeled as hypotheses.',
