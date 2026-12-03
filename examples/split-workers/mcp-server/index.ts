@@ -939,55 +939,61 @@ comments: details?.statistics?.commentCount
         videoUrl: string;
       }> = [];
 
-      if (videoIds.length > 0) {
-        const detailsResponse = await fetch(
-          `https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${videoIds.join(',')}`,
-          {
-            headers: {
-              Authorization: `Bearer ${props.googleAccessToken}`,
-            },
-          },
-        );
+            if (videoIds.length > 0) {
+        for (let i = 0; i < videoIds.length; i += 50) {
+          const chunk = videoIds.slice(i, i + 50);
 
-        if (!detailsResponse.ok) {
-          const error = await detailsResponse.text();
-          return {
-            isError: true,
-            content: [
-              {
-                type: 'text',
-                text: `YouTube video details error (${detailsResponse.status}): ${error}`,
+          const detailsResponse = await fetch(
+            `https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${chunk.join(',')}`,
+            {
+              headers: {
+                Authorization: `Bearer ${props.googleAccessToken}`,
               },
-            ],
-          };
-        }
+            },
+          );
 
-        const detailsData = await detailsResponse.json<{
-          items?: Array<{
-            id: string;
-            snippet?: {
-              title?: string;
-              publishedAt?: string;
-              thumbnails?: {
-                high?: { url?: string };
-                medium?: { url?: string };
-                default?: { url?: string };
-              };
+          if (!detailsResponse.ok) {
+            const error = await detailsResponse.text();
+            return {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: `YouTube video details error (${detailsResponse.status}): ${error}`,
+                },
+              ],
             };
-          }>;
-        }>();
+          }
 
-        videoDetails = (detailsData.items ?? []).map((video) => ({
-          id: video.id,
-          title: video.snippet?.title ?? 'Unknown',
-          publishedAt: video.snippet?.publishedAt ?? '',
-          thumbnail:
-            video.snippet?.thumbnails?.high?.url ??
-            video.snippet?.thumbnails?.medium?.url ??
-            video.snippet?.thumbnails?.default?.url ??
-            '',
-          videoUrl: `https://www.youtube.com/watch?v=${video.id}`,
-        }));
+          const detailsData = await detailsResponse.json<{
+            items?: Array<{
+              id: string;
+              snippet?: {
+                title?: string;
+                publishedAt?: string;
+                thumbnails?: {
+                  high?: { url?: string };
+                  medium?: { url?: string };
+                  default?: { url?: string };
+                };
+              };
+            }>;
+          }>();
+
+          videoDetails.push(
+            ...(detailsData.items ?? []).map((video) => ({
+              id: video.id,
+              title: video.snippet?.title ?? 'Unknown',
+              publishedAt: video.snippet?.publishedAt ?? '',
+              thumbnail:
+                video.snippet?.thumbnails?.high?.url ??
+                video.snippet?.thumbnails?.medium?.url ??
+                video.snippet?.thumbnails?.default?.url ??
+                '',
+              videoUrl: `https://www.youtube.com/watch?v=${video.id}`,
+            })),
+          );
+        }
       }
 
       const detailsMap = new Map(
@@ -1157,54 +1163,57 @@ comments: details?.statistics?.commentCount
         }
       >();
 
-      if (allVideoIds.length > 0) {
-        const detailsResponse = await fetch(
-          `https://www.googleapis.com/youtube/v3/videos?part=statistics,contentDetails&id=${allVideoIds.join(',')}`,
+      
+if (allVideoIds.length > 0) {
+  for (let i = 0; i < allVideoIds.length; i += 50) {
+    const chunk = allVideoIds.slice(i, i + 50);
+
+    const detailsResponse = await fetch(
+      `https://www.googleapis.com/youtube/v3/videos?part=statistics,contentDetails&id=${chunk.join(',')}`,
+      {
+        headers: {
+          Authorization: `Bearer ${props.googleAccessToken}`,
+        },
+      },
+    );
+
+    if (!detailsResponse.ok) {
+      const error = await detailsResponse.text();
+      return {
+        isError: true,
+        content: [
           {
-            headers: {
-              Authorization: `Bearer ${props.googleAccessToken}`,
-            },
+            type: 'text',
+            text: `YouTube video details error (${detailsResponse.status}): ${error}`,
           },
-        );
+        ],
+      };
+    }
 
-        if (!detailsResponse.ok) {
-          const error = await detailsResponse.text();
-          return {
-            isError: true,
-            content: [
-              {
-                type: 'text',
-                text: `YouTube video details error (${detailsResponse.status}): ${error}`,
-              },
-            ],
-          };
-        }
+    const detailsData = await detailsResponse.json<{
+      items?: Array<{
+        id: string;
+        statistics?: {
+          viewCount?: string;
+          likeCount?: string;
+          commentCount?: string;
+        };
+        contentDetails?: {
+          duration?: string;
+        };
+      }>;
+    }>();
 
-        const detailsData = await detailsResponse.json<{
-          items?: Array<{
-            id: string;
-            statistics?: {
-              viewCount?: string;
-              likeCount?: string;
-              commentCount?: string;
-            };
-            contentDetails?: {
-              duration?: string;
-            };
-          }>;
-        }>();
-
-        detailsMap = new Map(
-          (detailsData.items ?? []).map((video) => [
-            video.id,
-            {
-              viewCount: video.statistics?.viewCount,
-              likeCount: video.statistics?.likeCount,
-              commentCount: video.statistics?.commentCount,
-              duration: video.contentDetails?.duration,
-            }] as const),
-        );
-      }
+    for (const video of detailsData.items ?? []) {
+      detailsMap.set(video.id, {
+        viewCount: video.statistics?.viewCount,
+        likeCount: video.statistics?.likeCount,
+        commentCount: video.statistics?.commentCount,
+        duration: video.contentDetails?.duration,
+      });
+    }
+  }
+}
 
       const now = Date.now();
 
@@ -1831,56 +1840,62 @@ comments: details?.statistics?.commentCount
         }
       >();
 
-      if (allVideoIds.length > 0) {
-        const detailsResponse = await fetch(
-          `https://www.googleapis.com/youtube/v3/videos?part=statistics,contentDetails&id=${allVideoIds.join(',')}`,
+      
+if (allVideoIds.length > 0) {
+  for (let i = 0; i < allVideoIds.length; i += 50) {
+    const chunk = allVideoIds.slice(i, i + 50);
+
+    const detailsResponse = await fetch(
+      `https://www.googleapis.com/youtube/v3/videos?part=statistics,contentDetails&id=${chunk.join(',')}`,
+      {
+        headers: {
+          Authorization: `Bearer ${props.googleAccessToken}`,
+        },
+      },
+    );
+
+    if (!detailsResponse.ok) {
+      const error = await detailsResponse.text();
+      return {
+        isError: true,
+        content: [
           {
-            headers: {
-              Authorization: `Bearer ${props.googleAccessToken}`,
-            },
+            type: 'text',
+            text: `YouTube video details error (${detailsResponse.status}): ${error}`,
           },
-        );
+        ],
+      };
+    }
 
-        if (!detailsResponse.ok) {
-          const error = await detailsResponse.text();
-          return {
-            isError: true,
-            content: [
-              {
-                type: 'text',
-                text: `YouTube video details error (${detailsResponse.status}): ${error}`,
-              },
-            ],
-          };
-        }
+    const detailsData = await detailsResponse.json<{
+      items?: Array<{
+        id: string;
+        statistics?: {
+          viewCount?: string;
+          likeCount?: string;
+          commentCount?: string;
+        };
+        contentDetails?: {
+          duration?: string;
+        };
+      }>;
+    }>();
 
-        const detailsData = await detailsResponse.json<{
-          items?: Array<{
-            id: string;
-            statistics?: {
-              viewCount?: string;
-              likeCount?: string;
-              commentCount?: string;
-            };
-            contentDetails?: {
-              duration?: string;
-            };
-          }>;
-        }>();
+    for (const video of detailsData.items ?? []) {
+      detailsMap.set(video.id, {
+        views: Number(video.statistics?.viewCount ?? 0),
+        likes: video.statistics?.likeCount
+          ? Number(video.statistics.likeCount)
+          : null,
+        comments: video.statistics?.commentCount
+          ? Number(video.statistics.commentCount)
+          : null,
+        duration: video.contentDetails?.duration ?? 'Unknown',
+      });
+    }
+  }
+}
 
-        for (const video of detailsData.items ?? []) {
-          detailsMap.set(video.id, {
-            views: Number(video.statistics?.viewCount ?? 0),
-            likes: video.statistics?.likeCount
-              ? Number(video.statistics.likeCount)
-              : null,
-            comments: video.statistics?.commentCount
-              ? Number(video.statistics.commentCount)
-              : null,
-            duration: video.contentDetails?.duration ?? 'Unknown',
-          });
-        }
-      }
 
       const now = Date.now();
 
