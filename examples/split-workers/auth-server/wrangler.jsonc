@@ -13,5 +13,8 @@
       "binding": "OAUTH_KV",
       "id": "41b229b1ecc448e3a912bf9d0d09a63a"
     }
-  ]
+  ],
+  "vars": {
+    "GOOGLE_CLIENT_ID": "394636447614-3l0pjb7oqtsmvrm703gsmq7fdseegr34.apps.googleusercontent.com"
+  }
 }
