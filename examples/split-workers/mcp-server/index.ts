@@ -429,6 +429,222 @@ comments: details?.statistics?.commentCount
     },
   );
 
+  server.registerTool(
+    'unfaded_trend_discovery',
+    {
+      description:
+        'Discover trending and recently successful YouTube videos for the US audience. Analyze recent topics, view counts, publication dates, channels and thumbnails.',
+      inputSchema: {
+        query: z.string().min(2).describe('Topic or niche to investigate'),
+        periodDays: z
+          .number()
+          .int()
+          .min(7)
+          .max(90)
+          .optional()
+          .describe('Research videos published within the last 7, 30 or 90 days'),
+        maxResults: z
+          .number()
+          .int()
+          .min(5)
+          .max(25)
+          .optional()
+          .describe('Number of videos to analyze'),
+      },
+    },
+    async ({ query, periodDays, maxResults }) => {
+      if (!props?.googleAccessToken) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'Google token missing. Please reconnect Google.',
+            },
+          ],
+        };
+      }
+
+      const days = periodDays ?? 30;
+      const publishedAfter = new Date();
+      publishedAfter.setUTCDate(publishedAfter.getUTCDate() - days);
+
+      const params = new URLSearchParams({
+        part: 'snippet',
+        type: 'video',
+        q: query,
+        order: 'date',
+        maxResults: String(maxResults ?? 20),
+        regionCode: 'US',
+        relevanceLanguage: 'en',
+        safeSearch: 'strict',
+        publishedAfter: publishedAfter.toISOString(),
+      });
+
+      const searchResponse = await fetch(
+        `https://www.googleapis.com/youtube/v3/search?${params}`,
+        {
+          headers: {
+            Authorization: `Bearer ${props.googleAccessToken}`,
+          },
+        },
+      );
+
+      if (!searchResponse.ok) {
+        const error = await searchResponse.text();
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `YouTube trend search error (${searchResponse.status}): ${error}`,
+            },
+          ],
+        };
+      }
+
+      const searchData = await searchResponse.json<{
+        items?: Array<{
+          id?: { videoId?: string };
+          snippet?: {
+            title?: string;
+            channelTitle?: string;
+            channelId?: string;
+            publishedAt?: string;
+            thumbnails?: {
+              high?: { url?: string };
+              medium?: { url?: string };
+              default?: { url?: string };
+            };
+          };
+        }>;
+      }>();
+
+      const videos = (searchData.items ?? []).filter(
+        (item) => item.id?.videoId,
+      );
+
+      if (videos.length === 0) {
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `No recent videos found for: ${query}`,
+            },
+          ],
+        };
+      }
+
+      const ids = videos.map((item) => item.id!.videoId!).join(',');
+
+      const detailsResponse = await fetch(
+        `https://www.googleapis.com/youtube/v3/videos?part=statistics,contentDetails&id=${ids}`,
+        {
+          headers: {
+            Authorization: `Bearer ${props.googleAccessToken}`,
+          },
+        },
+      );
+
+      if (!detailsResponse.ok) {
+        const error = await detailsResponse.text();
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `YouTube video details error (${detailsResponse.status}): ${error}`,
+            },
+          ],
+        };
+      }
+
+      const detailsData = await detailsResponse.json<{
+        items?: Array<{
+          id: string;
+          statistics?: {
+            viewCount?: string;
+            likeCount?: string;
+            commentCount?: string;
+          };
+          contentDetails?: {
+            duration?: string;
+          };
+        }>;
+      }>();
+
+      const detailsMap = new Map(
+        (detailsData.items ?? []).map((video) => [video.id, video] as const),
+      );
+
+      const now = Date.now();
+
+      const results = videos.map((item) => {
+        const id = item.id!.videoId!;
+        const snippet = item.snippet ?? {};
+        const details = detailsMap.get(id);
+        const publishedAt = snippet.publishedAt ?? '';
+        const ageDays = publishedAt
+          ? Math.max(
+              1,
+              (now - new Date(publishedAt).getTime()) /
+                (1000 * 60 * 60 * 24),
+            )
+          : null;
+        const views = Number(details?.statistics?.viewCount ?? 0);
+
+        return {
+          title: snippet.title ?? 'Unknown',
+          channel: snippet.channelTitle ?? 'Unknown',
+          channelId: snippet.channelId ?? '',
+          publishedAt,
+          views,
+          likes: details?.statistics?.likeCount
+            ? Number(details.statistics.likeCount)
+            : null,
+          comments: details?.statistics?.commentCount
+            ? Number(details.statistics.commentCount)
+            : null,
+          duration: details?.contentDetails?.duration ?? 'Unknown',
+          thumbnail:
+            snippet.thumbnails?.high?.url ??
+            snippet.thumbnails?.medium?.url ??
+            snippet.thumbnails?.default?.url ??
+            '',
+          videoUrl: `https://www.youtube.com/watch?v=${id}`,
+          ageDays: ageDays === null ? null : Math.round(ageDays * 10) / 10,
+          estimatedViewsPerDay:
+            ageDays === null ? null : Math.round(views / ageDays),
+        };
+      });
+
+      results.sort(
+        (a, b) => b.estimatedViewsPerDay! - a.estimatedViewsPerDay!,
+      );
+
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                searchQuery: query,
+                audience: 'United States',
+                periodDays: days,
+                resultCount: results.length,
+                rankingNote:
+                  'Ranked by estimated lifetime views per day, not current daily velocity. This is an approximate indicator, not proof of a rising trend.',
+                videos: results,
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
+    },
+  );
+
   return server;
 }
 
