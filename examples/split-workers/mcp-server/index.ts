@@ -793,6 +793,250 @@ comments: details?.statistics?.commentCount
     },
   );
 
+  server.registerTool(
+    'unfaded_content_growth_analyzer',
+    {
+      description:
+        'Analyze the authenticated YouTube channel videos and identify growth opportunities using views, watch time, average view duration, average view percentage, engagement and subscribers gained or lost.',
+      inputSchema: {
+        startDate: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/)
+          .optional()
+          .describe('Start date YYYY-MM-DD; defaults to the last 28 complete days'),
+        endDate: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/)
+          .optional()
+          .describe('End date YYYY-MM-DD; defaults to the last 28 complete days'),
+        maxResults: z
+          .number()
+          .int()
+          .min(5)
+          .max(200)
+          .optional()
+          .describe('Maximum number of channel videos to analyze; default 50'),
+      },
+    },
+    async ({ startDate, endDate, maxResults }) => {
+      if (!props?.googleAccessToken) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'Google access token is missing. Please reconnect Google.',
+            },
+          ],
+        };
+      }
+
+      if (Boolean(startDate) !== Boolean(endDate)) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'Please provide both startDate and endDate, or leave both empty.',
+            },
+          ],
+        };
+      }
+
+      const formatDate = (date: Date) =>
+        date.toISOString().slice(0, 10);
+
+      const defaultEnd = new Date();
+      defaultEnd.setUTCDate(defaultEnd.getUTCDate() - 2);
+
+      const defaultStart = new Date(defaultEnd);
+      defaultStart.setUTCDate(defaultStart.getUTCDate() - 27);
+
+      const from = startDate ?? formatDate(defaultStart);
+      const to = endDate ?? formatDate(defaultEnd);
+
+      const validDate = (value: string) => {
+        const parsed = new Date(`${value}T00:00:00Z`);
+        return (
+          !Number.isNaN(parsed.getTime()) &&
+          parsed.toISOString().slice(0, 10) === value
+        );
+      };
+
+      if (!validDate(from) || !validDate(to) || from > to) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'Invalid date range. Use valid YYYY-MM-DD dates, with startDate before or equal to endDate.',
+            },
+          ],
+        };
+      }
+
+      const limit = maxResults ?? 50;
+
+      const params = new URLSearchParams({
+        ids: 'channel==MINE',
+        startDate: from,
+        endDate: to,
+        metrics:
+          'views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,likes,comments,shares,subscribersGained,subscribersLost',
+        dimensions: 'video',
+        sort: '-views',
+        maxResults: String(limit),
+      });
+
+      const response = await fetch(
+        `https://youtubeanalytics.googleapis.com/v2/reports?${params}`,
+        {
+          headers: {
+            Authorization: `Bearer ${props.googleAccessToken}`,
+          },
+        },
+      );
+
+      if (!response.ok) {
+        const error = await response.text();
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `YouTube Growth Analytics API error (${response.status}): ${error}`,
+            },
+          ],
+        };
+      }
+
+      const result = await response.json<{
+        columnHeaders?: Array<{ name: string; type: string }>;
+        rows?: Array<Array<string | number>>;
+      }>();
+
+      const headers = (result.columnHeaders ?? []).map(
+        (header) => header.name,
+      );
+
+      const analytics = (result.rows ?? []).map((row) => {
+        const item: Record<string, string | number> = {};
+        headers.forEach((header, index) => {
+          item[header] = row[index];
+        });
+        return item;
+      });
+
+      const videoIds = analytics
+        .map((item) => String(item.video ?? ''))
+        .filter(Boolean);
+
+      let videoDetails: Array<{
+        id: string;
+        title: string;
+        publishedAt: string;
+        thumbnail: string;
+        videoUrl: string;
+      }> = [];
+
+      if (videoIds.length > 0) {
+        const detailsResponse = await fetch(
+          `https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${videoIds.join(',')}`,
+          {
+            headers: {
+              Authorization: `Bearer ${props.googleAccessToken}`,
+            },
+          },
+        );
+
+        if (!detailsResponse.ok) {
+          const error = await detailsResponse.text();
+          return {
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: `YouTube video details error (${detailsResponse.status}): ${error}`,
+              },
+            ],
+          };
+        }
+
+        const detailsData = await detailsResponse.json<{
+          items?: Array<{
+            id: string;
+            snippet?: {
+              title?: string;
+              publishedAt?: string;
+              thumbnails?: {
+                high?: { url?: string };
+                medium?: { url?: string };
+                default?: { url?: string };
+              };
+            };
+          }>;
+        }>();
+
+        videoDetails = (detailsData.items ?? []).map((video) => ({
+          id: video.id,
+          title: video.snippet?.title ?? 'Unknown',
+          publishedAt: video.snippet?.publishedAt ?? '',
+          thumbnail:
+            video.snippet?.thumbnails?.high?.url ??
+            video.snippet?.thumbnails?.medium?.url ??
+            video.snippet?.thumbnails?.default?.url ??
+            '',
+          videoUrl: `https://www.youtube.com/watch?v=${video.id}`,
+        }));
+      }
+
+      const detailsMap = new Map(
+        videoDetails.map((video) => [video.id, video]),
+      );
+
+      const videos = analytics.map((item) => ({
+        ...item,
+        ...(detailsMap.get(String(item.video ?? '')) ?? {}),
+      }));
+
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                account: props.email,
+                report: 'UNFADED Content Growth Analyzer',
+                period: {
+                  startDate: from,
+                  endDate: to,
+                },
+                videoCount: videos.length,
+                ranking: 'Sorted by views during the selected period',
+                units: {
+                  estimatedMinutesWatched: 'minutes',
+                  averageViewDuration: 'seconds',
+                  averageViewPercentage: 'percentage',
+                },
+                videos,
+                analysisGuidance: [
+                  'Identify videos generating the most views and watch time.',
+                  'Identify videos converting viewers into subscribers.',
+                  'Compare average view duration and average view percentage.',
+                  'Find topics and formats worth repeating.',
+                  'Recommend future video opportunities based on the actual results.',
+                  'Do not claim thumbnail CTR or impressions from this report.',
+                ],
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
+    },
+  );
+
   return server;
 }
 
