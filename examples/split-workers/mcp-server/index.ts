@@ -645,6 +645,154 @@ comments: details?.statistics?.commentCount
     },
   );
 
+  server.registerTool(
+    'unfaded_video_analytics',
+    {
+      description:
+        'Retrieve YouTube Analytics for one video owned by the authenticated channel. Returns views, estimated watch time, average view duration, likes, comments, shares, subscribers gained and lost for a selected date range.',
+      inputSchema: {
+        videoId: z
+          .string()
+          .min(6)
+          .describe('YouTube video ID, not the full URL'),
+        startDate: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/)
+          .optional()
+          .describe('Start date YYYY-MM-DD; defaults to the last 28 complete days'),
+        endDate: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/)
+          .optional()
+          .describe('End date YYYY-MM-DD; defaults to the last 28 complete days'),
+      },
+    },
+    async ({ videoId, startDate, endDate }) => {
+      if (!props?.googleAccessToken) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'Google access token is missing. Please reconnect Google.',
+            },
+          ],
+        };
+      }
+
+      if (Boolean(startDate) !== Boolean(endDate)) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'Please provide both startDate and endDate, or leave both empty.',
+            },
+          ],
+        };
+      }
+
+      const formatDate = (date: Date) =>
+        date.toISOString().slice(0, 10);
+
+      const defaultEnd = new Date();
+      defaultEnd.setUTCDate(defaultEnd.getUTCDate() - 2);
+
+      const defaultStart = new Date(defaultEnd);
+      defaultStart.setUTCDate(defaultStart.getUTCDate() - 27);
+
+      const from = startDate ?? formatDate(defaultStart);
+      const to = endDate ?? formatDate(defaultEnd);
+
+      const validDate = (value: string) => {
+        const parsed = new Date(`${value}T00:00:00Z`);
+        return (
+          !Number.isNaN(parsed.getTime()) &&
+          parsed.toISOString().slice(0, 10) === value
+        );
+      };
+
+      if (!validDate(from) || !validDate(to) || from > to) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'Invalid date range. Use valid YYYY-MM-DD dates, with startDate before or equal to endDate.',
+            },
+          ],
+        };
+      }
+
+      const params = new URLSearchParams({
+        ids: 'channel==MINE',
+        startDate: from,
+        endDate: to,
+        metrics:
+          'views,estimatedMinutesWatched,averageViewDuration,likes,comments,shares,subscribersGained,subscribersLost',
+        filters: `video==${videoId}`,
+      });
+
+      const response = await fetch(
+        `https://youtubeanalytics.googleapis.com/v2/reports?${params}`,
+        {
+          headers: {
+            Authorization: `Bearer ${props.googleAccessToken}`,
+          },
+        },
+      );
+
+      if (!response.ok) {
+        const error = await response.text();
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `YouTube Video Analytics API error (${response.status}): ${error}`,
+            },
+          ],
+        };
+      }
+
+      const result = await response.json<{
+        columnHeaders?: Array<{
+          name: string;
+          type: string;
+        }>;
+        rows?: Array<Array<string | number>>;
+      }>();
+
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                account: props.email,
+                videoId,
+                period: {
+                  startDate: from,
+                  endDate: to,
+                },
+                units: {
+                  estimatedMinutesWatched: 'minutes',
+                  averageViewDuration: 'seconds',
+                },
+                headers: result.columnHeaders ?? [],
+                analytics: result.rows ?? [],
+                note:
+                  'An empty analytics array means YouTube returned no report rows for this video and date range.',
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
+    },
+  );
+
   return server;
 }
 
