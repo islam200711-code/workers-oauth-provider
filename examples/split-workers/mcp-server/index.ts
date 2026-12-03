@@ -1364,6 +1364,876 @@ comments: details?.statistics?.commentCount
     },
   );
 
+  server.registerTool(
+    'unfaded_hook_analyzer',
+    {
+      description:
+        'Analyze a YouTube video opening hook for the UNFADED documentary channel. Evaluate curiosity, surprise, stakes, clarity, specificity, visual potential and pacing. Return a structured analysis framework and request improved alternative hooks. This is an editorial analysis, not measured audience retention data.',
+      inputSchema: {
+        hookText: z
+          .string()
+          .min(10)
+          .max(2000)
+          .describe('The exact opening narration or first 3–10 seconds of the video'),
+        videoTopic: z
+          .string()
+          .min(3)
+          .describe('The main subject or story of the video'),
+        format: z
+          .enum(['long', 'short'])
+          .optional()
+          .describe('Video format: long documentary or YouTube Short'),
+        targetAudience: z
+          .string()
+          .optional()
+          .describe('Intended audience; defaults to US English-speaking adults'),
+      },
+    },
+    async ({ hookText, videoTopic, format, targetAudience }) => ({
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify(
+            {
+              tool: 'UNFADED Hook Analyzer',
+              videoTopic,
+              format: format ?? 'long',
+              targetAudience:
+                targetAudience ?? 'US English-speaking adults',
+              submittedHook: hookText,
+              analysisInstructions: [
+                'Evaluate the hook as an experienced YouTube documentary editor.',
+                'Assess curiosity: does it create an unanswered question?',
+                'Assess surprise: does it contain an unexpected fact, contradiction or twist?',
+                'Assess stakes: does the viewer understand why the story matters?',
+                'Assess specificity: does it use concrete details rather than generic claims?',
+                'Assess clarity: can a first-time viewer understand the opening immediately?',
+                'Assess visual potential: can the narration be illustrated with compelling documentary visuals?',
+                'Assess pacing: does it reach the central intrigue quickly without unnecessary setup?',
+                'Identify weak phrases, clichés, vague claims and unnecessary words.',
+                'Give a score from 1 to 10 for each criterion and explain every score.',
+                'Give an overall score from 1 to 10. Treat it as editorial judgment, not a measured prediction of retention.',
+                'Rewrite the hook in five distinct ways: mystery-driven, shocking fact, contradiction, human-stakes, and cinematic documentary.',
+                'Select the strongest alternative and explain why it is stronger.',
+                'Keep every alternative factually faithful to the supplied topic. Never invent statistics, events or claims.',
+                'For Shorts, prioritize an immediate hook. For long documentaries, create a strong opening that leads naturally into the story.',
+              ],
+              requiredOutput: [
+                'Overall score and verdict',
+                'Criterion-by-criterion scores',
+                'What works',
+                'What weakens the opening',
+                'Five rewritten alternatives',
+                'Best recommended hook',
+                'Suggested visual for the first 3–10 seconds',
+                'Suggested sound design and sound effects',
+                'A final polished opening narration',
+              ],
+              limitations: [
+                'This tool does not access actual audience-retention graphs.',
+                'Scores are editorial assessments, not measured YouTube performance.',
+                'Actual retention must be evaluated separately using YouTube Analytics when available.',
+              ],
+            },
+            null,
+            2,
+          ),
+        },
+      ],
+    }),
+  );
+
+  server.registerTool(
+    'unfaded_title_optimizer',
+    {
+      description:
+        'Optimize YouTube documentary titles for UNFADED, targeting US English-speaking viewers. Evaluate curiosity, clarity, emotional impact, specificity and credibility, then generate and rank alternative titles. Editorial recommendations only; actual CTR is not available from this tool.',
+      inputSchema: {
+        currentTitle: z
+          .string()
+          .min(3)
+          .max(200)
+          .describe('The current or draft YouTube title'),
+        videoTopic: z
+          .string()
+          .min(3)
+          .describe('The actual subject and central story of the video'),
+        storySummary: z
+          .string()
+          .min(10)
+          .max(3000)
+          .describe('A factual summary of what the video actually covers'),
+        format: z
+          .enum(['long', 'short'])
+          .optional()
+          .describe('Long documentary or YouTube Short'),
+        targetAudience: z
+          .string()
+          .optional()
+          .describe('Target audience; defaults to US English-speaking adults'),
+      },
+    },
+    async ({
+      currentTitle,
+      videoTopic,
+      storySummary,
+      format,
+      targetAudience,
+    }) => ({
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify(
+            {
+              tool: 'UNFADED Title Optimizer',
+              currentTitle,
+              videoTopic,
+              storySummary,
+              format: format ?? 'long',
+              targetAudience:
+                targetAudience ?? 'US English-speaking adults',
+              analysisInstructions: [
+                'Act as a senior YouTube title strategist for a premium documentary channel.',
+                'Evaluate the current title for curiosity, clarity, specificity, emotional impact, credibility and readability.',
+                'Score each criterion from 1 to 10 and explain the scores.',
+                'Generate 10 distinct title alternatives, not minor variations of the same wording.',
+                'Use a mix of curiosity gaps, surprising facts, human stakes, contradictions, mystery and business or historical significance where appropriate.',
+                'Prefer natural American English. Avoid awkward keyword stuffing.',
+                'Make the title understandable to viewers who have never heard of the subject.',
+                'Keep titles concise and front-load the most compelling words.',
+                'Do not use fake urgency, fabricated numbers, unsupported superlatives or misleading claims.',
+                'Do not reveal the entire story or twist when preserving curiosity is more effective.',
+                'For Shorts, favor concise and immediately understandable titles.',
+                'For long documentaries, balance curiosity with enough context to communicate the story.',
+                'Rank the best three alternatives and explain the strategic reason for each.',
+                'Select one final recommended title.',
+                'If the current title is already strong, say so and explain whether changing it is worthwhile.',
+              ],
+              requiredOutput: [
+                'Current title score and diagnosis',
+                'Strengths and weaknesses',
+                'Ten alternative titles with style labels',
+                'Top three ranked titles with explanations',
+                'One final recommended title',
+                'Suggested optional thumbnail text of 2–4 words',
+                'A short explanation of the title-thumbnail relationship',
+              ],
+              limitations: [
+                'This tool does not retrieve actual YouTube impressions or click-through rate.',
+                'Scores are editorial judgments, not measured CTR predictions.',
+                'Do not claim that a title will increase views by a specific percentage.',
+                'Actual title performance must be evaluated using YouTube Studio experiments or available analytics.',
+              ],
+            },
+            null,
+            2,
+          ),
+        },
+      ],
+    }),
+  );
+
+  server.registerTool(
+    'unfaded_thumbnail_analyzer',
+    {
+      description:
+        'Analyze a YouTube documentary thumbnail concept for UNFADED. Evaluate visual clarity, focal point, curiosity, emotional impact, text readability, contrast, title-thumbnail complementarity and documentary brand fit. This version analyzes a written visual description, not image pixels or actual CTR.',
+      inputSchema: {
+        videoTopic: z
+          .string()
+          .min(3)
+          .describe('The actual subject of the video'),
+        videoTitle: z
+          .string()
+          .min(3)
+          .max(200)
+          .describe('The current or proposed YouTube title'),
+        thumbnailDescription: z
+          .string()
+          .min(10)
+          .max(2000)
+          .describe('Describe the thumbnail composition, subject, background, colors, objects and visual elements'),
+        thumbnailText: z
+          .string()
+          .max(80)
+          .optional()
+          .describe('Exact words appearing on the thumbnail, if any'),
+        format: z
+          .enum(['long', 'short'])
+          .optional()
+          .describe('Long documentary or YouTube Short'),
+      },
+    },
+    async ({
+      videoTopic,
+      videoTitle,
+      thumbnailDescription,
+      thumbnailText,
+      format,
+    }) => ({
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify(
+            {
+              tool: 'UNFADED Thumbnail Analyzer',
+              videoTopic,
+              videoTitle,
+              thumbnailDescription,
+              thumbnailText: thumbnailText ?? '',
+              format: format ?? 'long',
+              analysisInstructions: [
+                'Act as a senior YouTube thumbnail art director for a premium documentary channel targeting US viewers.',
+                'Evaluate the concept at small mobile-screen size, not only as a large image.',
+                'Assess visual clarity, focal point, contrast, curiosity, emotional impact, simplicity and brand fit.',
+                'Assess whether the main subject can be understood instantly.',
+                'Check whether the thumbnail communicates one strong visual idea rather than several competing ideas.',
+                'Evaluate whether the thumbnail text is short, readable and necessary.',
+                'Check whether the title and thumbnail complement each other instead of repeating the same message.',
+                'Identify visual clutter, weak focal points, generic imagery and unnecessary text.',
+                'Score each criterion from 1 to 10 and explain the scores.',
+                'Recommend a stronger composition with a clear foreground subject, background and focal hierarchy.',
+                'Suggest three alternative thumbnail concepts with distinct visual approaches.',
+                'For each concept, specify the main subject, composition, background, lighting, color contrast and optional text.',
+                'Recommend one final concept that best communicates the story and creates curiosity without misleading viewers.',
+                'Maintain a premium documentary aesthetic: cinematic, bold, clean, high contrast and immediately understandable.',
+                'Do not invent visual facts that contradict the story.',
+                'Do not claim that a concept will achieve a specific CTR or view count.',
+              ],
+              requiredOutput: [
+                'Overall thumbnail concept score',
+                'Criterion-by-criterion scores',
+                'What works and what weakens the concept',
+                'Title-thumbnail relationship analysis',
+                'Three alternative thumbnail concepts',
+                'Recommended final composition',
+                'Recommended thumbnail text, if needed',
+                'A detailed image-generation prompt for the selected concept',
+                'A final quality-control checklist for mobile readability and brand consistency',
+              ],
+              limitations: [
+                'This version analyzes the written description only; it does not inspect actual image pixels.',
+                'It cannot measure actual thumbnail impressions or click-through rate.',
+                'Scores are editorial assessments, not measured performance predictions.',
+                'For direct visual inspection, provide the actual thumbnail image to a vision-capable model separately.',
+              ],
+            },
+            null,
+            2,
+          ),
+        },
+      ],
+    }),
+  );
+
+  server.registerTool(
+    'unfaded_story_angle_finder',
+    {
+      description:
+        'Discover distinctive documentary storytelling angles for UNFADED. Analyze a topic and factual background to identify overlooked perspectives, contradictions, human stakes, hidden causes, surprising consequences and compelling narrative approaches. Editorial research guidance only; factual claims must be independently verified.',
+      inputSchema: {
+        topic: z
+          .string()
+          .min(3)
+          .max(300)
+          .describe('The proposed documentary topic'),
+        background: z
+          .string()
+          .min(20)
+          .max(5000)
+          .describe('Known facts, research notes or a factual summary of the story'),
+        competitorAngles: z
+          .string()
+          .max(3000)
+          .optional()
+          .describe('Existing approaches or angles already used by competing videos, if known'),
+        format: z
+          .enum(['long', 'short'])
+          .optional()
+          .describe('Long documentary or YouTube Short'),
+      },
+    },
+    async ({ topic, background, competitorAngles, format }) => ({
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify(
+            {
+              tool: 'UNFADED Story Angle Finder',
+              topic,
+              background,
+              competitorAngles: competitorAngles ?? 'Not provided',
+              format: format ?? 'long',
+              analysisInstructions: [
+                'Act as an investigative documentary story editor for UNFADED.',
+                'Identify what makes this story genuinely unusual, important or emotionally compelling.',
+                'Generate at least seven distinct storytelling angles.',
+                'Explore hidden causes, unexpected consequences, overlooked people, business decisions, historical contradictions, failures, mysteries and human stakes where relevant.',
+                'Distinguish a genuinely different angle from a simple rewording of the same idea.',
+                'For each angle, explain the central question, narrative promise, emotional stakes, evidence needed and why viewers might care.',
+                'Identify which angles appear overused based only on the competitor information supplied.',
+                'Do not claim an angle is unexplored across YouTube unless actual competitor research supports that conclusion.',
+                'Score each angle from 1 to 10 for curiosity, originality, emotional impact, visual potential and factual researchability.',
+                'Recommend the strongest three angles and select one primary angle.',
+                'For the primary angle, propose a documentary narrative arc with an opening, escalation, turning point and payoff.',
+                'Write one possible opening hook and one draft YouTube title for each of the top three angles.',
+                'Suggest archive footage, photographs, documents, maps, interviews or other visual evidence that could support each angle.',
+                'Never invent facts, quotations, motives or historical details. Clearly label hypotheses and research questions.',
+                'Prefer a distinctive, evidence-led story over sensationalism or unsupported conspiracy framing.',
+              ],
+              requiredOutput: [
+                'Core story opportunity',
+                'Seven or more distinct story angles',
+                'Scoring table for each angle',
+                'Top three recommended angles',
+                'One selected primary angle with rationale',
+                'Narrative arc for the primary angle',
+                'Opening hook and draft title',
+                'Suggested documentary visuals and evidence sources',
+                'Fact-check questions and unresolved claims',
+              ],
+              limitations: [
+                'This tool does not independently verify historical or factual claims.',
+                'Originality assessments depend on the competitor information provided.',
+                'Scores are editorial judgments, not measured audience-demand data.',
+              ],
+            },
+            null,
+            2,
+          ),
+        },
+      ],
+    }),
+  );
+
+  server.registerTool(
+    'unfaded_content_gap_finder',
+    {
+      description:
+        'Research potential content gaps for the UNFADED documentary channel. Search YouTube for videos related to a niche and supplied topics, collect public video metadata, and provide evidence for Claude to identify under-covered subjects and storytelling angles. Search samples are not proof of total market coverage.',
+      inputSchema: {
+        niche: z
+          .string()
+          .min(2)
+          .max(200)
+          .describe('The channel niche or broad subject area'),
+        topics: z
+          .array(z.string().min(2).max(200))
+          .min(1)
+          .max(5)
+          .describe('One to five topics or questions to investigate for content gaps'),
+        periodDays: z
+          .number()
+          .int()
+          .min(7)
+          .max(365)
+          .optional()
+          .describe('Research recent videos from this many days; default 90'),
+        maxResults: z
+          .number()
+          .int()
+          .min(5)
+          .max(25)
+          .optional()
+          .describe('Videos to retrieve per topic; default 15'),
+      },
+    },
+    async ({ niche, topics, periodDays, maxResults }) => {
+      if (!props?.googleAccessToken) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'Google access token is missing. Please reconnect Google.',
+            },
+          ],
+        };
+      }
+
+      const days = periodDays ?? 90;
+      const limit = maxResults ?? 15;
+      const publishedAfter = new Date();
+      publishedAfter.setUTCDate(publishedAfter.getUTCDate() - days);
+
+      const topicSearches = await Promise.all(
+        topics.map(async (topic) => {
+          const params = new URLSearchParams({
+            part: 'snippet',
+            type: 'video',
+            q: topic,
+            order: 'relevance',
+            maxResults: String(limit),
+            regionCode: 'US',
+            relevanceLanguage: 'en',
+            safeSearch: 'strict',
+            publishedAfter: publishedAfter.toISOString(),
+          });
+
+          const response = await fetch(
+            `https://www.googleapis.com/youtube/v3/search?${params}`,
+            {
+              headers: {
+                Authorization: `Bearer ${props.googleAccessToken}`,
+              },
+            },
+          );
+
+          if (!response.ok) {
+            const error = await response.text();
+            throw new Error(
+              `YouTube search failed for "${topic}" (${response.status}): ${error}`,
+            );
+          }
+
+          const data = await response.json<{
+            items?: Array<{
+              id?: { videoId?: string };
+              snippet?: {
+                title?: string;
+                channelTitle?: string;
+                channelId?: string;
+                publishedAt?: string;
+                description?: string;
+                thumbnails?: {
+                  high?: { url?: string };
+                  medium?: { url?: string };
+                  default?: { url?: string };
+                };
+              };
+            }>;
+          }>();
+
+          return {
+            topic,
+            items: (data.items ?? []).filter(
+              (item) => item.id?.videoId,
+            ),
+          };
+        }),
+      );
+
+      const allVideoIds = [
+        ...new Set(
+          topicSearches.flatMap((search) =>
+            search.items.map((item) => item.id!.videoId!),
+          ),
+        ),
+      ];
+
+      const detailsMap = new Map<
+        string,
+        {
+          views: number;
+          likes: number | null;
+          comments: number | null;
+          duration: string;
+        }
+      >();
+
+      if (allVideoIds.length > 0) {
+        const detailsResponse = await fetch(
+          `https://www.googleapis.com/youtube/v3/videos?part=statistics,contentDetails&id=${allVideoIds.join(',')}`,
+          {
+            headers: {
+              Authorization: `Bearer ${props.googleAccessToken}`,
+            },
+          },
+        );
+
+        if (!detailsResponse.ok) {
+          const error = await detailsResponse.text();
+          return {
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: `YouTube video details error (${detailsResponse.status}): ${error}`,
+              },
+            ],
+          };
+        }
+
+        const detailsData = await detailsResponse.json<{
+          items?: Array<{
+            id: string;
+            statistics?: {
+              viewCount?: string;
+              likeCount?: string;
+              commentCount?: string;
+            };
+            contentDetails?: {
+              duration?: string;
+            };
+          }>;
+        }>();
+
+        for (const video of detailsData.items ?? []) {
+          detailsMap.set(video.id, {
+            views: Number(video.statistics?.viewCount ?? 0),
+            likes: video.statistics?.likeCount
+              ? Number(video.statistics.likeCount)
+              : null,
+            comments: video.statistics?.commentCount
+              ? Number(video.statistics.commentCount)
+              : null,
+            duration: video.contentDetails?.duration ?? 'Unknown',
+          });
+        }
+      }
+
+      const now = Date.now();
+
+      const research = topicSearches.map(({ topic, items }) => {
+        const videos = items.map((item) => {
+          const id = item.id!.videoId!;
+          const snippet = item.snippet ?? {};
+          const details = detailsMap.get(id);
+          const publishedAt = snippet.publishedAt ?? '';
+          const ageDays = publishedAt
+            ? Math.max(
+                1,
+                (now - new Date(publishedAt).getTime()) /
+                  (1000 * 60 * 60 * 24),
+              )
+            : null;
+          const views = details?.views ?? 0;
+
+          return {
+            videoId: id,
+            title: snippet.title ?? 'Unknown',
+            channel: snippet.channelTitle ?? 'Unknown',
+            channelId: snippet.channelId ?? '',
+            publishedAt,
+            description: snippet.description ?? '',
+            views,
+            estimatedLifetimeViewsPerDay:
+              ageDays === null ? null : Math.round(views / ageDays),
+            likes: details?.likes ?? null,
+            comments: details?.comments ?? null,
+            duration: details?.duration ?? 'Unknown',
+            thumbnail:
+              snippet.thumbnails?.high?.url ??
+              snippet.thumbnails?.medium?.url ??
+              snippet.thumbnails?.default?.url ??
+              '',
+            videoUrl: `https://www.youtube.com/watch?v=${id}`,
+          };
+        });
+
+        return {
+          searchTopic: topic,
+          resultCount: videos.length,
+          videos,
+        };
+      });
+
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                tool: 'UNFADED Content Gap Finder',
+                niche,
+                audience: 'United States',
+                language: 'English',
+                researchPeriodDays: days,
+                topicsSearched: topics.length,
+                totalUniqueVideos: allVideoIds.length,
+                research,
+                analysisInstructions: [
+                  'Act as an investigative YouTube content strategist for UNFADED.',
+                  'Compare the returned videos and identify recurring subjects, story angles and narrative approaches.',
+                  'Look for questions, causes, consequences, people and perspectives that appear underrepresented in the returned sample.',
+                  'Separate topic gaps from storytelling-angle gaps.',
+                  'Identify subjects with many competing videos but a potentially distinctive unexplored angle.',
+                  'Identify subjects with fewer relevant results, but do not automatically assume low competition means high demand.',
+                  'Use titles and descriptions as clues, not as proof of everything covered inside each video.',
+                  'Do not claim that a topic is absent from YouTube based only on this limited search sample.',
+                  'For each proposed gap, explain the evidence in the returned results and what further research is needed.',
+                  'Prioritize opportunities that fit UNFADED: business success and failure, crime, disasters, wars, major projects, history and consequential human stories.',
+                  'Suggest at least five documentary ideas with a distinct angle, central question, possible hook and draft title.',
+                  'Rank opportunities by distinctiveness, evidence availability, visual potential and likely audience relevance.',
+                  'Clearly label audience-demand assumptions as hypotheses, not measured search volume.',
+                ],
+                requiredOutput: [
+                  'Summary of the competitive landscape in the returned sample',
+                  'Repeated topics and storytelling patterns',
+                  'Potential topic gaps',
+                  'Potential storytelling-angle gaps',
+                  'Five or more recommended documentary ideas',
+                  'Evidence supporting each proposed gap',
+                  'Research questions and facts requiring verification',
+                  'Recommended first topic to investigate further',
+                ],
+                limitations: [
+                  'Search results are a limited sample, not a complete YouTube market census.',
+                  'YouTube Data API does not provide keyword search volume through this tool.',
+                  'A low result count does not prove audience demand or an opportunity.',
+                  'Video titles and descriptions cannot establish the full content of a competitor video.',
+                  'Estimated lifetime views per day is not actual current daily velocity.',
+                  'RegionCode US and English relevance do not guarantee that every channel or viewer is American.',
+                  'Public metadata does not provide competitor impressions, CTR, retention or audience demographics.',
+                ],
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerTool(
+    'unfaded_video_performance_diagnoser',
+    {
+      description:
+        'Diagnose the performance of a video owned by the authenticated UNFADED YouTube channel. Retrieve available video analytics metrics and provide Claude with structured diagnostic guidance to identify possible strengths, weaknesses and next actions. Missing metrics must never be invented.',
+      inputSchema: {
+        videoId: z
+          .string()
+          .min(6)
+          .describe('YouTube video ID, not the full URL'),
+        startDate: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/)
+          .optional()
+          .describe('Start date YYYY-MM-DD; defaults to the last 28 complete days'),
+        endDate: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/)
+          .optional()
+          .describe('End date YYYY-MM-DD; defaults to the last 28 complete days'),
+        format: z
+          .enum(['long', 'short'])
+          .optional()
+          .describe('Video format: long documentary or YouTube Short'),
+      },
+    },
+    async ({ videoId, startDate, endDate, format }) => {
+      if (!props?.googleAccessToken) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'Google access token is missing. Please reconnect Google.',
+            },
+          ],
+        };
+      }
+
+      if (Boolean(startDate) !== Boolean(endDate)) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'Please provide both startDate and endDate, or leave both empty.',
+            },
+          ],
+        };
+      }
+
+      const formatDate = (date: Date) =>
+        date.toISOString().slice(0, 10);
+
+      const defaultEnd = new Date();
+      defaultEnd.setUTCDate(defaultEnd.getUTCDate() - 2);
+
+      const defaultStart = new Date(defaultEnd);
+      defaultStart.setUTCDate(defaultStart.getUTCDate() - 27);
+
+      const from = startDate ?? formatDate(defaultStart);
+      const to = endDate ?? formatDate(defaultEnd);
+
+      const validDate = (value: string) => {
+        const parsed = new Date(`${value}T00:00:00Z`);
+        return (
+          !Number.isNaN(parsed.getTime()) &&
+          parsed.toISOString().slice(0, 10) === value
+        );
+      };
+
+      if (!validDate(from) || !validDate(to) || from > to) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'Invalid date range. Use valid YYYY-MM-DD dates, with startDate before or equal to endDate.',
+            },
+          ],
+        };
+      }
+
+      const baseParams = {
+        ids: 'channel==MINE',
+        startDate: from,
+        endDate: to,
+        filters: `video==${videoId}`,
+      };
+
+      const coreParams = new URLSearchParams({
+        ...baseParams,
+        metrics:
+          'views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,likes,comments,shares,subscribersGained,subscribersLost',
+      });
+
+      const coreResponse = await fetch(
+        `https://youtubeanalytics.googleapis.com/v2/reports?${coreParams}`,
+        {
+          headers: {
+            Authorization: `Bearer ${props.googleAccessToken}`,
+          },
+        },
+      );
+
+      if (!coreResponse.ok) {
+        const error = await coreResponse.text();
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `YouTube Analytics API error (${coreResponse.status}): ${error}`,
+            },
+          ],
+        };
+      }
+
+      const coreData = await coreResponse.json<{
+        columnHeaders?: Array<{ name: string; type: string }>;
+        rows?: Array<Array<string | number>>;
+      }>();
+
+      const coreHeaders = (coreData.columnHeaders ?? []).map(
+        (header) => header.name,
+      );
+
+      const coreRows = (coreData.rows ?? []).map((row) => {
+        const item: Record<string, string | number> = {};
+        coreHeaders.forEach((header, index) => {
+          item[header] = row[index];
+        });
+        return item;
+      });
+
+      let impressionMetrics: Record<string, string | number> | null = null;
+      let impressionMetricsStatus =
+        'Not available or not returned by YouTube Analytics';
+
+      const impressionParams = new URLSearchParams({
+        ...baseParams,
+        metrics: 'impressions,impressionClickThroughRate',
+      });
+
+      const impressionResponse = await fetch(
+        `https://youtubeanalytics.googleapis.com/v2/reports?${impressionParams}`,
+        {
+          headers: {
+            Authorization: `Bearer ${props.googleAccessToken}`,
+          },
+        },
+      );
+
+      if (impressionResponse.ok) {
+        const impressionData = await impressionResponse.json<{
+          columnHeaders?: Array<{ name: string; type: string }>;
+          rows?: Array<Array<string | number>>;
+        }>();
+
+        const headers = (impressionData.columnHeaders ?? []).map(
+          (header) => header.name,
+        );
+
+        if (impressionData.rows?.[0]) {
+          impressionMetrics = {};
+          headers.forEach((header, index) => {
+            impressionMetrics![header] = impressionData.rows![0][index];
+          });
+          impressionMetricsStatus = 'Returned by YouTube Analytics';
+        } else {
+          impressionMetricsStatus =
+            'The API returned no impression metric rows for this period';
+        }
+      } else {
+        impressionMetricsStatus =
+          `Unavailable from the API for this report (${impressionResponse.status})`;
+      }
+
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                tool: 'UNFADED Video Performance Diagnoser',
+                account: props.email,
+                videoId,
+                format: format ?? 'long',
+                period: {
+                  startDate: from,
+                  endDate: to,
+                },
+                coreAnalytics: coreRows,
+                impressionMetrics,
+                impressionMetricsStatus,
+                units: {
+                  estimatedMinutesWatched: 'minutes',
+                  averageViewDuration: 'seconds',
+                  averageViewPercentage: 'percentage',
+                  impressionClickThroughRate:
+                    'fraction returned by YouTube Analytics; multiply by 100 for percentage display',
+                },
+                analysisInstructions: [
+                  'Act as a senior YouTube growth analyst for the UNFADED documentary channel.',
+                  'Diagnose the video using only the returned metrics and clearly identify missing data.',
+                  'Separate observed facts from possible explanations and hypotheses.',
+                  'Evaluate views, watch time, average view duration and average view percentage together.',
+                  'Evaluate impressions and click-through rate only when they are actually returned.',
+                  'Do not assume a low view count means the thumbnail or title is weak without considering impressions and traffic context.',
+                  'Do not assume low retention is caused by the hook without access to a retention graph or supporting evidence.',
+                  'Assess subscriber gains and losses in relation to views, but avoid claiming causation.',
+                  'For long videos, consider whether average view duration is meaningful relative to the video length; request video duration if it is not supplied.',
+                  'For Shorts, interpret average view duration and average view percentage carefully, including possible replay effects.',
+                  'Identify the strongest observed performance signal and the weakest observed signal.',
+                  'Provide up to three plausible causes for weak performance, clearly labeled as hypotheses.',
+                  'Recommend specific improvements to the opening hook, storytelling pace, title, thumbnail concept and topic selection only when supported by the available evidence.',
+                  'Do not claim that a change will guarantee more views or a specific CTR increase.',
+                  'Compare with other videos only if comparison data is supplied or retrieved separately.',
+                ],
+                requiredOutput: [
+                  'Executive performance diagnosis',
+                  'Observed metrics and missing metrics',
+                  'Strongest performance signals',
+                  'Weakest performance signals',
+                  'Evidence-based explanations versus hypotheses',
+                  'Hook and storytelling recommendations',
+                  'Title and thumbnail recommendations, if supported',
+                  'Three prioritized actions for the next upload',
+                  'Suggested follow-up analytics checks',
+                ],
+                limitations: [
+                  'The tool retrieves channel-owner analytics for the requested video only.',
+                  'Impression metrics may be unavailable for some videos or date ranges.',
+                  'This report does not provide a full audience-retention curve or traffic-source breakdown.',
+                  'It does not independently inspect the video, title or thumbnail image.',
+                  'A date range with no rows does not prove that the video has never received views.',
+                  'Recommendations are diagnostic guidance, not guaranteed performance predictions.',
+                ],
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
+    },
+  );
+
   return server;
 }
 
