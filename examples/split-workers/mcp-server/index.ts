@@ -1037,6 +1037,333 @@ comments: details?.statistics?.commentCount
     },
   );
 
+  server.registerTool(
+    'unfaded_topic_opportunity_finder',
+    {
+      description:
+        'Compare multiple YouTube topic ideas for the US English-speaking audience. Search recent videos, measure estimated views per day and public engagement, then rank the submitted topics using a transparent relative opportunity score. This is a research heuristic, not actual search volume or guaranteed audience demand.',
+      inputSchema: {
+        topics: z
+          .array(z.string().min(2))
+          .min(1)
+          .max(5)
+          .describe('Provide 1 to 5 topic ideas to compare'),
+        periodDays: z
+          .number()
+          .int()
+          .min(7)
+          .max(90)
+          .optional()
+          .describe('Only analyze videos published within the last 7 to 90 days. Default: 30'),
+        maxResults: z
+          .number()
+          .int()
+          .min(5)
+          .max(25)
+          .optional()
+          .describe('Recent videos to inspect per topic. Default: 15'),
+      },
+    },
+    async ({ topics, periodDays, maxResults }) => {
+      if (!props?.googleAccessToken) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'Google access token is missing. Please reconnect Google.',
+            },
+          ],
+        };
+      }
+
+      const days = periodDays ?? 30;
+      const limit = maxResults ?? 15;
+
+      const publishedAfter = new Date();
+      publishedAfter.setUTCDate(publishedAfter.getUTCDate() - days);
+
+      const searchTopics = await Promise.all(
+        topics.map(async (topic) => {
+          const params = new URLSearchParams({
+            part: 'snippet',
+            type: 'video',
+            q: topic,
+            order: 'date',
+            maxResults: String(limit),
+            regionCode: 'US',
+            relevanceLanguage: 'en',
+            safeSearch: 'strict',
+            publishedAfter: publishedAfter.toISOString(),
+          });
+
+          const response = await fetch(
+            `https://www.googleapis.com/youtube/v3/search?${params}`,
+            {
+              headers: {
+                Authorization: `Bearer ${props.googleAccessToken}`,
+              },
+            },
+          );
+
+          if (!response.ok) {
+            const error = await response.text();
+            throw new Error(
+              `Search failed for "${topic}" (${response.status}): ${error}`,
+            );
+          }
+
+          const data = await response.json<{
+            items?: Array<{
+              id?: { videoId?: string };
+              snippet?: {
+                title?: string;
+                channelTitle?: string;
+                channelId?: string;
+                publishedAt?: string;
+                thumbnails?: {
+                  high?: { url?: string };
+                  medium?: { url?: string };
+                  default?: { url?: string };
+                };
+              };
+            }>;
+          }>();
+
+          return {
+            topic,
+            videos: (data.items ?? []).filter(
+              (item) => item.id?.videoId,
+            ),
+          };
+        }),
+      );
+
+      const allVideoIds = [
+        ...new Set(
+          searchTopics.flatMap((item) =>
+            item.videos.map((video) => video.id!.videoId!),
+          ),
+        ),
+      ];
+
+      let detailsMap = new Map<
+        string,
+        {
+          viewCount?: string;
+          likeCount?: string;
+          commentCount?: string;
+          duration?: string;
+        }
+      >();
+
+      if (allVideoIds.length > 0) {
+        const detailsResponse = await fetch(
+          `https://www.googleapis.com/youtube/v3/videos?part=statistics,contentDetails&id=${allVideoIds.join(',')}`,
+          {
+            headers: {
+              Authorization: `Bearer ${props.googleAccessToken}`,
+            },
+          },
+        );
+
+        if (!detailsResponse.ok) {
+          const error = await detailsResponse.text();
+          return {
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: `YouTube video details error (${detailsResponse.status}): ${error}`,
+              },
+            ],
+          };
+        }
+
+        const detailsData = await detailsResponse.json<{
+          items?: Array<{
+            id: string;
+            statistics?: {
+              viewCount?: string;
+              likeCount?: string;
+              commentCount?: string;
+            };
+            contentDetails?: {
+              duration?: string;
+            };
+          }>;
+        }>();
+
+        detailsMap = new Map(
+          (detailsData.items ?? []).map((video) => [
+            video.id,
+            {
+              viewCount: video.statistics?.viewCount,
+              likeCount: video.statistics?.likeCount,
+              commentCount: video.statistics?.commentCount,
+              duration: video.contentDetails?.duration,
+            }] as const),
+        );
+      }
+
+      const now = Date.now();
+
+      const topicResults = searchTopics.map(({ topic, videos }) => {
+        const analyzedVideos = videos.map((item) => {
+          const id = item.id!.videoId!;
+          const snippet = item.snippet ?? {};
+          const details = detailsMap.get(id);
+
+          const publishedAt = snippet.publishedAt ?? '';
+          const ageDays = publishedAt
+            ? Math.max(
+                1,
+                (now - new Date(publishedAt).getTime()) /
+                  (1000 * 60 * 60 * 24),
+              )
+            : 1;
+
+          const views = Number(details?.viewCount ?? 0);
+          const likes = Number(details?.likeCount ?? 0);
+          const comments = Number(details?.commentCount ?? 0);
+
+          return {
+            videoId: id,
+            title: snippet.title ?? 'Unknown',
+            channel: snippet.channelTitle ?? 'Unknown',
+            channelId: snippet.channelId ?? '',
+            publishedAt,
+            ageDays: Math.round(ageDays * 10) / 10,
+            views,
+            estimatedViewsPerDay: Math.round(views / ageDays),
+            likes,
+            comments,
+            engagementRatePercent:
+              views > 0
+                ? Math.round(((likes + comments) / views) * 10000) / 100
+                : 0,
+            duration: details?.duration ?? 'Unknown',
+            thumbnail:
+              snippet.thumbnails?.high?.url ??
+              snippet.thumbnails?.medium?.url ??
+              snippet.thumbnails?.default?.url ??
+              '',
+            videoUrl: `https://www.youtube.com/watch?v=${id}`,
+          };
+        });
+
+        const dailyViews = analyzedVideos
+          .map((video) => video.estimatedViewsPerDay)
+          .sort((a, b) => a - b);
+
+        const middle = Math.floor(dailyViews.length / 2);
+        const medianDailyViews =
+          dailyViews.length === 0
+            ? 0
+            : dailyViews.length % 2 === 0
+              ? Math.round(
+                  (dailyViews[middle - 1] + dailyViews[middle]) / 2,
+                )
+              : dailyViews[middle];
+
+        const averageEngagement =
+          analyzedVideos.length > 0
+            ? analyzedVideos.reduce(
+                (sum, video) => sum + video.engagementRatePercent,
+                0,
+              ) / analyzedVideos.length
+            : 0;
+
+        analyzedVideos.sort(
+          (a, b) =>
+            b.estimatedViewsPerDay - a.estimatedViewsPerDay,
+        );
+
+        return {
+          topic,
+          sampleSize: analyzedVideos.length,
+          medianEstimatedViewsPerDay: medianDailyViews,
+          averageEngagementRatePercent:
+            Math.round(averageEngagement * 100) / 100,
+          topVideos: analyzedVideos.slice(0, 5),
+        };
+      });
+
+      const maxMedian = Math.max(
+        1,
+        ...topicResults.map(
+          (item) => item.medianEstimatedViewsPerDay,
+        ),
+      );
+
+      const maxEngagement = Math.max(
+        0.01,
+        ...topicResults.map(
+          (item) => item.averageEngagementRatePercent,
+        ),
+      );
+
+      const rankedTopics = topicResults
+        .map((item) => {
+          const viewsScore =
+            (item.medianEstimatedViewsPerDay / maxMedian) * 75;
+
+          const engagementScore =
+            (item.averageEngagementRatePercent / maxEngagement) * 25;
+
+          const opportunityScore =
+            item.sampleSize > 0
+              ? Math.round(viewsScore + engagementScore)
+              : 0;
+
+          return {
+            ...item,
+            opportunityScore,
+            scoreExplanation:
+              'Relative score: 75% based on median estimated views per day and 25% based on average public engagement rate. Compared only with the topics submitted in this run.',
+          };
+        })
+        .sort(
+          (a, b) => b.opportunityScore - a.opportunityScore,
+        );
+
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                tool: 'UNFADED Topic Opportunity Finder',
+                audience: 'United States',
+                language: 'English',
+                researchPeriodDays: days,
+                topicsCompared: topics.length,
+                scoringMethod: {
+                  estimatedViewsPerDay: '75%',
+                  publicEngagementRate: '25%',
+                  note:
+                    'Scores are relative to the submitted topics, not absolute market opportunity scores.',
+                },
+                ranking: rankedTopics,
+                limitations: [
+                  'YouTube public API does not provide keyword search volume here.',
+                  'Estimated views per day is lifetime views divided by video age, not actual current daily velocity.',
+                  'RegionCode US and English relevance do not guarantee that every channel or viewer is American.',
+                  'Public engagement does not reveal impressions, click-through rate, audience retention or subscriber conversion.',
+                  'A small sample may not represent the entire market.',
+                ],
+                recommendation:
+                  'Use the ranking as an initial research filter. Review the actual videos, channels, storytelling angles and competition before selecting a topic.',
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
+    },
+  );
+
   return server;
 }
 
