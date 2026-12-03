@@ -6,6 +6,7 @@ import {
 } from '@cloudflare/workers-oauth-provider';
 
 import { McpServer } from '@modelcontextprotocol/server';
+import { z } from 'zod';
 import {
   createMcpHandler,
   getMcpAuthContext,
@@ -219,6 +220,205 @@ function createServer() {
                 },
                 headers: result.columnHeaders ?? [],
                 analytics: result.rows ?? [],
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerTool(
+    'unfaded_competitor_research',
+    {
+      description:
+        'Search YouTube for competing videos in the US market. Return video titles, channels, publication dates, views, engagement, duration, thumbnails and links.',
+      inputSchema: {
+        query: z.string().min(2).describe('Topic or keyword to research'),
+        order: z
+          .enum(['relevance', 'viewCount', 'date'])
+          .optional()
+          .describe('Sort by relevance, most views, or newest'),
+        publishedWithinDays: z
+          .number()
+          .int()
+          .min(1)
+          .max(365)
+          .optional()
+          .describe('Only include videos published within this many days'),
+        maxResults: z
+          .number()
+          .int()
+          .min(5)
+          .max(25)
+          .optional()
+          .describe('Number of videos to return'),
+      },
+    },
+    async ({ query, order, publishedWithinDays, maxResults }) => {
+      if (!props?.googleAccessToken) {
+        return {
+          isError: true,
+          content: [
+            { type: 'text', text: 'Google token missing. Reconnect Google.' },
+          ],
+        };
+      }
+
+      const params = new URLSearchParams({
+        part: 'snippet',
+        type: 'video',
+        q: query,
+        order: order ?? 'relevance',
+        maxResults: String(maxResults ?? 15),
+        regionCode: 'US',
+        relevanceLanguage: 'en',
+        safeSearch: 'strict',
+      });
+
+      if (publishedWithinDays) {
+        const publishedAfter = new Date();
+        publishedAfter.setUTCDate(
+          publishedAfter.getUTCDate() - publishedWithinDays,
+        );
+        params.set('publishedAfter', publishedAfter.toISOString());
+      }
+
+      const searchResponse = await fetch(
+        `https://www.googleapis.com/youtube/v3/search?${params}`,
+        {
+          headers: {
+            Authorization: `Bearer ${props.googleAccessToken}`,
+          },
+        },
+      );
+
+      if (!searchResponse.ok) {
+        const error = await searchResponse.text();
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `YouTube search error (${searchResponse.status}): ${error}`,
+            },
+          ],
+        };
+      }
+
+      const searchData = await searchResponse.json<{
+        items?: Array<{
+          id?: { videoId?: string };
+          snippet?: {
+            title?: string;
+            channelTitle?: string;
+            channelId?: string;
+            publishedAt?: string;
+            thumbnails?: {
+              high?: { url?: string };
+              medium?: { url?: string };
+              default?: { url?: string };
+            };
+          };
+        }>;
+      }>();
+
+      const videos = (searchData.items ?? []).filter(
+        (item) => item.id?.videoId,
+      );
+
+      if (videos.length === 0) {
+        return {
+          content: [
+            { type: 'text', text: `No videos found for: ${query}` },
+          ],
+        };
+      }
+
+      const videoIds = videos
+        .map((item) => item.id!.videoId!)
+        .join(',');
+
+      const detailsResponse = await fetch(
+        `https://www.googleapis.com/youtube/v3/videos?part=statistics,contentDetails&id=${videoIds}`,
+        {
+          headers: {
+            Authorization: `Bearer ${props.googleAccessToken}`,
+          },
+        },
+      );
+
+      if (!detailsResponse.ok) {
+        const error = await detailsResponse.text();
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `Video details error (${detailsResponse.status}): ${error}`,
+            },
+          ],
+        };
+      }
+
+      const detailsData = await detailsResponse.json<{
+        items?: Array<{
+          id: string;
+          statistics?: {
+            viewCount?: string;
+            likeCount?: string;
+            commentCount?: string;
+          };
+          contentDetails?: {
+            duration?: string;
+          };
+        }>;
+      }>();
+
+      const detailsMap = new Map(
+  (detailsData.items ?? []).map((video) => [video.id, video] as const),
+);
+
+      const results = videos.map((item) => {
+        const id = item.id!.videoId!;
+        const snippet = item.snippet ?? {};
+        const details = detailsMap.get(id);
+
+        return {
+          title: snippet.title ?? 'Unknown',
+          channel: snippet.channelTitle ?? 'Unknown',
+          channelId: snippet.channelId ?? '',
+          publishedAt: snippet.publishedAt ?? '',
+          views: Number(details?.statistics?.viewCount ?? 0),
+          likes: details?.statistics?.likeCount
+  ? Number(details.statistics.likeCount)
+  : null,
+comments: details?.statistics?.commentCount
+  ? Number(details.statistics.commentCount)
+  : null,
+          duration: details?.contentDetails?.duration ?? 'Unknown',
+          thumbnail:
+            snippet.thumbnails?.high?.url ??
+            snippet.thumbnails?.medium?.url ??
+            snippet.thumbnails?.default?.url ??
+            '',
+          videoUrl: `https://www.youtube.com/watch?v=${id}`,
+        };
+      });
+
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                searchQuery: query,
+                audience: 'United States',
+                resultCount: results.length,
+                sorting: order ?? 'relevance',
+                videos: results,
               },
               null,
               2,
