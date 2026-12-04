@@ -31,8 +31,8 @@ interface AuthProps {
 
 interface Env {
   AUTH_SERVER: AuthorizationServerBinding<AuthProps>;
-  /** Optional: persistent upload idempotency records (see idempotency.ts). */
-  UPLOAD_IDEMPOTENCY?: KVNamespace;
+  /** Persistent upload idempotency records (KV namespace unfaded-upload-idempotency; see idempotency.ts). */
+  UPLOAD_IDEMPOTENCY: KVNamespace;
 }
 
 function createServer(hasWriteScope = false, uploadKv?: KVNamespace) {

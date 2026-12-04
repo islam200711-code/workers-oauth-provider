@@ -629,6 +629,9 @@ describe('SSRF: DNS and redirect scenarios', () => {
     const cfg = readFileSync(new URL('./wrangler.jsonc', import.meta.url), 'utf8');
     expect(cfg).toMatch(/"global_fetch_strictly_public"/);
     expect(cfg).toMatch(/"nodejs_compat"/);
+    // Upload idempotency KV is bound to its own namespace, never the OAuth store.
+    expect(cfg).toMatch(/"binding": "UPLOAD_IDEMPOTENCY",\s*"id": "524bc87eef114dc9b22b920915dfaa4c"/);
+    expect(cfg).not.toMatch(/OAUTH_KV|41b229b1ecc448e3a912bf9d0d09a63a/);
   });
   const route = (handler: (url: string) => Response | undefined) =>
     (async (i: any, init: any = {}) => handler(String(i)) ?? mockFetch(i, init)) as typeof fetch;

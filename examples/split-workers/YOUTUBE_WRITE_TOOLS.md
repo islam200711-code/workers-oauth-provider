@@ -72,32 +72,16 @@ DNS names that resolve to private/internal addresses (for example `10.0.0.1.nip.
 syntax check cannot catch. The service binding to `unfaded-auth-server` is not a global fetch
 and is unaffected. The 14 read tools only call `*.googleapis.com`, which is public.
 
-## Proposed (NOT applied): persistent upload idempotency KV
+## Persistent upload idempotency KV (applied on this branch)
 
-The code supports an optional binding `UPLOAD_IDEMPOTENCY`. Without it, the tool uses the
-in-isolate lock plus YouTube-side checks, which is today's behaviour. **The binding is not in
-`wrangler.jsonc` yet**, so applying it needs approval.
-
-### Current infrastructure (inspected)
-- `unfaded-auth-server`: KV `OAUTH_KV` (id `41b229b1…a63a`) holds OAuth grants and tokens.
-- `unfaded-mcp-server`: no KV, one service binding (`AUTH_SERVER`), deployed manually by the
-  `Deploy UNFADED MCP Server` workflow (`workflow_dispatch` only).
-
-### Proposal
-1. Create a **new, separate** namespace. Do not reuse `OAUTH_KV`: idempotency records must never
-   share storage or blast radius with OAuth tokens.
-   ```bash
-   npx wrangler kv namespace create unfaded-upload-idempotency
-   ```
-2. Add to `examples/split-workers/mcp-server/wrangler.jsonc`, using the id printed by step 1:
-   ```jsonc
-   "kv_namespaces": [
-     { "binding": "UPLOAD_IDEMPOTENCY", "id": "<new namespace id>" }
-   ]
-   ```
-3. The deploy workflow needs no change. The existing `CLOUDFLARE_API_TOKEN` must be allowed to
-   edit Workers KV. Creating the namespace (step 1) can be done once from the Cloudflare
-   dashboard instead.
+- Namespace `unfaded-upload-idempotency`, id `524bc87eef114dc9b22b920915dfaa4c`, created by the owner
+  in the Cloudflare dashboard.
+- Bound to the MCP worker as `UPLOAD_IDEMPOTENCY` in `mcp-server/wrangler.jsonc`, and typed as required in `Env`.
+- `OAUTH_KV` (auth-server) is separate and unchanged. A test checks that the MCP config never references it.
+- The deploy workflow (`wrangler deploy -c examples/split-workers/mcp-server/wrangler.jsonc`) reads this
+  file, so the binding ships with the next manual deploy. The deploy token must belong to the account that
+  owns the namespace.
+- Local tests use Miniflare's in-memory KV (`kv-integration.test.ts`) and never touch the production namespace.
 
 ### Records (no tokens, no URLs, no personal data)
 | Key | Value | TTL |
