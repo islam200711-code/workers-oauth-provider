@@ -19,6 +19,7 @@ import {
   SHORTS_THREE_MINUTE_RULE_DATE,
   type GoogleApiErrorDetails,
 } from './video-format';
+import { registerWriteTools } from './youtube-write';
 
 interface AuthProps {
   userId: string;
@@ -30,12 +31,14 @@ interface AuthProps {
 
 interface Env {
   AUTH_SERVER: AuthorizationServerBinding<AuthProps>;
+  /** Persistent upload idempotency records (KV namespace unfaded-upload-idempotency; see idempotency.ts). */
+  UPLOAD_IDEMPOTENCY: KVNamespace;
 }
 
-function createServer() {
+function createServer(hasWriteScope = false, uploadKv?: KVNamespace) {
   const server = new McpServer({
     name: 'UNFADED Channel Manager',
-    version: '1.1.0',
+    version: '1.2.0',
   });
 
   const props = getMcpAuthContext()?.props as AuthProps;
@@ -2372,10 +2375,22 @@ if (allVideoIds.length > 0) {
     },
   );
 
+  // Write tools (upload / thumbnail / metadata / schedule / publish) + read-only status.
+  registerWriteTools(server, {
+    token: props?.googleAccessToken,
+    hasWriteScope,
+    fetch: (input, init) => fetch(input, init),
+    now: () => Date.now(),
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    kv: uploadKv,
+  });
+
   return server;
 }
 
-const mcpHandler = createMcpHandler(createServer);
+const readHandler = createMcpHandler(() => createServer(false));
+// The write handler is built per request so it can receive the optional KV binding from env.
+const writeHandlerFor = (env: Env) => createMcpHandler(() => createServer(true, env.UPLOAD_IDEMPOTENCY));
 
 export default new OAuthResourceServer<Env, AuthProps>({
   resourceMetadata: {
@@ -2397,7 +2412,10 @@ export default new OAuthResourceServer<Env, AuthProps>({
         return insufficientScope(ctx.auth, ['mcp:read']);
       }
 
-      return mcpHandler(request, env, ctx);
+      // Write tools only act when the client was granted mcp:write.
+      return ctx.auth.scope.includes('mcp:write')
+        ? writeHandlerFor(env)(request, env, ctx)
+        : readHandler(request, env, ctx);
     },
   },
 });

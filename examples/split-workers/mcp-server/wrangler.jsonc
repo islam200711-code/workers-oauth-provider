@@ -5,9 +5,16 @@
   "main": "index.ts",
   "compatibility_date": "2026-12-02",
   "compatibility_flags": [
-    "nodejs_compat"
+    "nodejs_compat",
+    "global_fetch_strictly_public"
   ],
   "workers_dev": true,
+  "kv_namespaces": [
+    {
+      "binding": "UPLOAD_IDEMPOTENCY",
+      "id": "524bc87eef114dc9b22b920915dfaa4c"
+    }
+  ],
   "services": [
     {
       "binding": "AUTH_SERVER",

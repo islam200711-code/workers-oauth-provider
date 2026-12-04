@@ -191,7 +191,15 @@ describe('unfaded_video_performance_diagnoser handler', () => {
 
   it('only registers each tool once and includes the diagnoser', () => {
     expect(tools.has('unfaded_video_performance_diagnoser')).toBe(true);
-    expect(tools.size).toBe(14);
+    // 14 original read-only tools + 6 YouTube write/status tools.
+    const original = ['unfaded_whoami', 'unfaded_list_channels', 'unfaded_channel_analytics', 'unfaded_video_analytics',
+      'unfaded_video_performance_diagnoser', 'unfaded_content_growth_analyzer', 'unfaded_competitor_research',
+      'unfaded_trend_discovery', 'unfaded_topic_opportunity_finder', 'unfaded_content_gap_finder',
+      'unfaded_story_angle_finder', 'unfaded_hook_analyzer', 'unfaded_title_optimizer', 'unfaded_thumbnail_analyzer'];
+    const added = ['unfaded_upload_video', 'unfaded_set_thumbnail', 'unfaded_update_video_metadata',
+      'unfaded_schedule_video', 'unfaded_publish_video', 'unfaded_upload_status'];
+    for (const t of [...original, ...added]) expect(tools.has(t)).toBe(true);
+    expect(tools.size).toBe(20);
   });
 
   it('estimates short format from duration, keeps all core metrics, reports Google error without token', async () => {
