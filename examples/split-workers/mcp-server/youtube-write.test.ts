@@ -13,6 +13,7 @@ import {
   CONFIRM_TTL_MS,
   type WriteDeps,
 } from './youtube-write';
+import { _resetLocalLocks, type KvLike } from './idempotency';
 
 // ---------------- mock YouTube ----------------
 const TOKEN = 'ya29.SECRET-TEST-TOKEN';
@@ -145,6 +146,7 @@ beforeEach(() => {
   };
   calls = [];
   inserts = 0;
+  _resetLocalLocks();
   setup();
 });
 
@@ -526,5 +528,122 @@ describe('source fetching', () => {
     setup({ now: () => NOW + CONFIRM_TTL_MS + 1000 });
     expect((await call('unfaded_publish_video', { video_id: VID, mode: 'execute', confirmation_token: p.data.confirmation_token })).data.error).toMatch(/expired/);
     expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+  });
+});
+
+// ---------------- persistent + concurrent idempotency ----------------
+class MemKv implements KvLike {
+  m = new Map<string, string>();
+  puts: Array<{ k: string; ttl?: number }> = [];
+  async get(k: string) { return this.m.get(k) ?? null; }
+  async put(k: string, v: string, o?: { expirationTtl?: number }) { this.puts.push({ k, ttl: o?.expirationTtl }); this.m.set(k, v); }
+  async delete(k: string) { this.m.delete(k); }
+}
+
+describe('upload idempotency', () => {
+  it('concurrent identical requests create exactly one video (in-isolate lock, no KV)', async () => {
+    const [r1, r2, r3] = await Promise.all([call('unfaded_upload_video', UPLOAD), call('unfaded_upload_video', UPLOAD), call('unfaded_upload_video', UPLOAD)]);
+    expect(inserts).toBe(1);
+    const okCount = [r1, r2, r3].filter((r) => r.data.uploaded).length;
+    expect(okCount).toBe(1);
+    expect([r1, r2, r3].filter((r) => r.data.retryable).length).toBe(2);
+  });
+  it('concurrent identical requests with KV create exactly one video', async () => {
+    const kv = new MemKv();
+    setup({ kv });
+    const rs = await Promise.all(Array.from({ length: 5 }, () => call('unfaded_upload_video', UPLOAD)));
+    expect(inserts).toBe(1);
+    expect(rs.filter((r) => r.data.uploaded).length).toBe(1);
+  });
+  it('persists the result: a later call (new isolate) returns the video without touching YouTube', async () => {
+    const kv = new MemKv();
+    setup({ kv });
+    expect((await call('unfaded_upload_video', UPLOAD)).data.videoId).toBe('NEWVIDEO123');
+    const rec = JSON.parse(kv.m.get(`idem:${CH}:nv-11-days-v1`)!);
+    expect(rec).toMatchObject({ state: 'done', videoId: 'NEWVIDEO123' });
+    const idemPuts = kv.puts.filter((p) => p.k.startsWith('idem:'));
+    expect(idemPuts[0].ttl).toBe(2 * 3600); // in_progress
+    expect(idemPuts[idemPuts.length - 1].ttl).toBe(30 * 24 * 3600); // done
+    _resetLocalLocks();
+    calls = [];
+    const again = await call('unfaded_upload_video', UPLOAD);
+    expect(again.data).toMatchObject({ duplicatePrevented: true, videoId: 'NEWVIDEO123' });
+    expect(inserts).toBe(1);
+    expect(calls.some((c) => c.url.includes('files.example') || c.url.includes('/upload/'))).toBe(false);
+  });
+  it('an in-progress record from another isolate blocks a parallel upload', async () => {
+    const kv = new MemKv();
+    kv.m.set(`idem:${CH}:nv-11-days-v1`, JSON.stringify({ state: 'in_progress', owner: 'other', at: NOW - 1000 }));
+    setup({ kv });
+    const r = await call('unfaded_upload_video', UPLOAD);
+    expect(r.data).toMatchObject({ retryable: true });
+    expect(inserts).toBe(0);
+  });
+  it('a racing writer that wins the KV read-back makes this request back off', async () => {
+    const kv = new MemKv();
+    const key = `idem:${CH}:nv-11-days-v1`;
+    setup({ kv, sleep: async () => { kv.m.set(key, JSON.stringify({ state: 'in_progress', owner: 'rival', at: NOW })); } });
+    const r = await call('unfaded_upload_video', UPLOAD);
+    expect(r.data.retryable).toBe(true);
+    expect(inserts).toBe(0);
+  });
+  it('a failed upload releases the key so the user can retry', async () => {
+    const kv = new MemKv();
+    setup({ kv });
+    w.putPlan = [403];
+    expect((await call('unfaded_upload_video', UPLOAD)).isError).toBe(true);
+    expect(kv.m.has(`idem:${CH}:nv-11-days-v1`)).toBe(false);
+    w.putPlan = [200];
+    expect((await call('unfaded_upload_video', UPLOAD)).data.uploaded).toBe(true);
+    expect(inserts).toBe(2);
+  });
+  it('remembers the title for 24 h even with a new idempotency key', async () => {
+    const kv = new MemKv();
+    setup({ kv });
+    await call('unfaded_upload_video', UPLOAD);
+    const r = await call('unfaded_upload_video', { ...UPLOAD, idempotency_key: 'nv-11-days-v2' });
+    expect(r.data.error).toMatch(/same title/);
+    expect(inserts).toBe(1);
+    expect(kv.puts.find((p) => p.k.startsWith('title:'))?.ttl).toBe(24 * 3600);
+  });
+  it('keys are scoped per channel', async () => {
+    const kv = new MemKv();
+    kv.m.set(`idem:${OTHER}:nv-11-days-v1`, JSON.stringify({ state: 'done', owner: 'x', at: NOW, videoId: 'OTHERVID123' }));
+    setup({ kv });
+    expect((await call('unfaded_upload_video', UPLOAD)).data.videoId).toBe('NEWVIDEO123');
+  });
+});
+
+// ---------------- more SSRF: DNS tricks + redirects ----------------
+describe('SSRF: DNS and redirect scenarios', () => {
+  it('rejects IP spellings and local names', () => {
+    for (const bad of ['https://127.1/x', 'https://0177.0.0.1/x', 'https://[::ffff:127.0.0.1]/x', 'https://LOCALHOST./x', 'https://foo.localhost/x',
+      'https://metadata.google.internal/x', 'https://router.lan/x', 'https://1.0.0.10.in-addr.arpa/x'])
+      expect(unsafeSourceUrl(bad), bad).not.toBeNull();
+  });
+  it('public names that resolve to private IPs (e.g. *.nip.io) pass the syntax check; the runtime flag blocks them', async () => {
+    // Workers cannot resolve DNS before fetch, so this is covered by global_fetch_strictly_public.
+    expect(unsafeSourceUrl('https://10.0.0.1.nip.io/x')).toBeNull();
+    const fsMod = 'node:fs'; // dynamic: node types are not part of this package's tsconfig
+    const { readFileSync } = (await import(fsMod)) as { readFileSync: (p: URL, e: string) => string };
+    const cfg = readFileSync(new URL('./wrangler.jsonc', import.meta.url), 'utf8');
+    expect(cfg).toMatch(/"global_fetch_strictly_public"/);
+    expect(cfg).toMatch(/"nodejs_compat"/);
+  });
+  const route = (handler: (url: string) => Response | undefined) =>
+    (async (i: any, init: any = {}) => handler(String(i)) ?? mockFetch(i, init)) as typeof fetch;
+  const T = { video_id: VID, source_url: 'https://files.example/t.jpg' };
+  it.each([
+    ['http downgrade', 'http://files.example/t.jpg'],
+    ['protocol-relative private IP', '//10.0.0.1/t.jpg'],
+    ['credentials', 'https://u:p@files.example/t.jpg'],
+    ['non-default port', 'https://files.example:8080/t.jpg'],
+    ['IPv6 loopback', 'https://[::1]/t.jpg'],
+    ['non-http scheme', 'file:///etc/passwd'],
+  ])('blocks redirect to %s', async (_n, loc) => {
+    const seen: string[] = [];
+    setup({ fetch: route((u) => { seen.push(u); return u === T.source_url ? new Response(null, { status: 302, headers: { location: loc } }) : undefined; }) });
+    expect((await call('unfaded_set_thumbnail', T)).data.error).toMatch(/Redirect rejected/);
+    expect(seen.filter((u) => !u.includes('googleapis'))).toEqual([T.source_url]);
   });
 });

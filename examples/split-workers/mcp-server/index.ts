@@ -31,9 +31,11 @@ interface AuthProps {
 
 interface Env {
   AUTH_SERVER: AuthorizationServerBinding<AuthProps>;
+  /** Optional: persistent upload idempotency records (see idempotency.ts). */
+  UPLOAD_IDEMPOTENCY?: KVNamespace;
 }
 
-function createServer(hasWriteScope = false) {
+function createServer(hasWriteScope = false, uploadKv?: KVNamespace) {
   const server = new McpServer({
     name: 'UNFADED Channel Manager',
     version: '1.2.0',
@@ -2380,13 +2382,15 @@ if (allVideoIds.length > 0) {
     fetch: (input, init) => fetch(input, init),
     now: () => Date.now(),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    kv: uploadKv,
   });
 
   return server;
 }
 
 const readHandler = createMcpHandler(() => createServer(false));
-const writeHandler = createMcpHandler(() => createServer(true));
+// The write handler is built per request so it can receive the optional KV binding from env.
+const writeHandlerFor = (env: Env) => createMcpHandler(() => createServer(true, env.UPLOAD_IDEMPOTENCY));
 
 export default new OAuthResourceServer<Env, AuthProps>({
   resourceMetadata: {
@@ -2410,7 +2414,7 @@ export default new OAuthResourceServer<Env, AuthProps>({
 
       // Write tools only act when the client was granted mcp:write.
       return ctx.auth.scope.includes('mcp:write')
-        ? writeHandler(request, env, ctx)
+        ? writeHandlerFor(env)(request, env, ctx)
         : readHandler(request, env, ctx);
     },
   },

@@ -13,6 +13,7 @@
  * - Tokens are never returned, logged or embedded in errors.
  */
 import { z } from 'zod';
+import { IdempotencyStore, type KvLike } from './idempotency';
 
 export const YT = 'https://www.googleapis.com/youtube/v3';
 export const YT_UPLOAD = 'https://www.googleapis.com/upload/youtube/v3';
@@ -27,7 +28,8 @@ const MAX_REDIRECTS = 3;
 const SOURCE_TIMEOUT_MS = 60_000;
 
 /** Lines that carry attribution / licence text and must survive a description edit. */
-const ATTRIBUTION_RE = /(CC[ -]?BY|CC0|creative ?commons|public domain|licen[cs]e|attribution|photo:|credit|courtesy of|via wikimedia)/i;
+const ATTRIBUTION_RE =
+  /(CC[ -]?BY|CC0|creative ?commons|public domain|licen[cs]e|attribution|photo:|credit|courtesy of|via wikimedia)/i;
 
 type Fetch = typeof fetch;
 type ToolResult = { isError?: boolean; content: Array<{ type: 'text'; text: string }> };
@@ -38,6 +40,8 @@ export interface WriteDeps {
   fetch: Fetch;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
+  /** Optional persistent idempotency store (KV binding UPLOAD_IDEMPOTENCY). */
+  kv?: KvLike;
 }
 
 // ---------- small helpers ----------
@@ -101,25 +105,48 @@ export function stable(v: unknown): string {
  * - cannot be replayed after execute (the video's etag changes), or reused for another op/video/change.
  */
 async function hmacHex(secret: string, msg: string): Promise<string> {
-  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(`unfaded-confirm|${secret}`), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(`unfaded-confirm|${secret}`),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
   const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(msg));
   return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
-export async function confirmationToken(secret: string, op: string, videoId: string, etag: string, change: unknown, issuedAt: number): Promise<string> {
+export async function confirmationToken(
+  secret: string,
+  op: string,
+  videoId: string,
+  etag: string,
+  change: unknown,
+  issuedAt: number
+): Promise<string> {
   return `${issuedAt}.${(await hmacHex(secret, `${op}|${videoId}|${etag}|${stable(change)}|${issuedAt}`)).slice(0, 40)}`;
 }
 export async function verifyConfirmation(
-  token: string | undefined, secret: string, op: string, videoId: string, etag: string, change: unknown, now: number,
+  token: string | undefined,
+  secret: string,
+  op: string,
+  videoId: string,
+  etag: string,
+  change: unknown,
+  now: number
 ): Promise<string | null> {
-  if (!token) return 'confirmation_token is missing. Run preview and get the user\'s explicit approval first.';
+  if (!token) return "confirmation_token is missing. Run preview and get the user's explicit approval first.";
   const iat = Number(token.split('.')[0]);
   if (!Number.isFinite(iat) || iat > now + 60_000) return 'confirmation_token is invalid.';
-  if (now - iat > CONFIRM_TTL_MS) return 'confirmation_token has expired (10 minutes). Run preview again and get approval again.';
+  if (now - iat > CONFIRM_TTL_MS)
+    return 'confirmation_token has expired (10 minutes). Run preview again and get approval again.';
   const expect = await confirmationToken(secret, op, videoId, etag, change, iat);
-  if (expect.length !== token.length) return 'confirmation_token does not match this video state or these fields. Run preview again.';
+  if (expect.length !== token.length)
+    return 'confirmation_token does not match this video state or these fields. Run preview again.';
   let diff = 0;
   for (let i = 0; i < expect.length; i++) diff |= expect.charCodeAt(i) ^ token.charCodeAt(i);
-  return diff === 0 ? null : 'confirmation_token does not match this video state or these fields (the video may have changed). Run preview again.';
+  return diff === 0
+    ? null
+    : 'confirmation_token does not match this video state or these fields (the video may have changed). Run preview again.';
 }
 
 export function isHttps(url: string): boolean {
@@ -149,7 +176,8 @@ export function unsafeSourceUrl(raw: string): string | null {
   if (!h.includes('.')) return 'source_url must use a public hostname.';
   if (h.startsWith('[') || /^[\d.]+$/.test(h) || /^0x/i.test(h) || /^\d+$/.test(h.split('.').pop() ?? ''))
     return 'source_url must use a hostname, not an IP address.';
-  if (/(^|\.)(localhost|local|internal|intranet|lan|home|corp|localdomain|arpa)$/.test(h)) return 'source_url points to a local/internal name.';
+  if (/(^|\.)(localhost|local|internal|intranet|lan|home|corp|localdomain|arpa)$/.test(h))
+    return 'source_url points to a local/internal name.';
   return null;
 }
 
@@ -158,7 +186,10 @@ export function isGoogleUploadSession(raw: string): boolean {
   try {
     const u = new URL(raw);
     return (
-      u.protocol === 'https:' && u.hostname === 'www.googleapis.com' && !u.port && u.searchParams.has('upload_id') &&
+      u.protocol === 'https:' &&
+      u.hostname === 'www.googleapis.com' &&
+      !u.port &&
+      u.searchParams.has('upload_id') &&
       (u.pathname === '/upload/youtube/v3/videos' || u.pathname === '/resumable/upload/youtube/v3/videos')
     );
   } catch {
@@ -169,15 +200,19 @@ export function isGoogleUploadSession(raw: string): boolean {
 /** Detect image type from magic bytes (do not trust Content-Type). */
 export function sniffImage(bytes: Uint8Array): 'image/jpeg' | 'image/png' | null {
   if (bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
-  if (bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
+  if (bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47)
+    return 'image/png';
   return null;
 }
 
 /** Basic container check: MP4/MOV (ftyp box), WebM/MKV (EBML), AVI (RIFF). */
 export function sniffVideo(bytes: Uint8Array): string | null {
-  if (bytes.length > 12 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) return 'video/mp4';
-  if (bytes.length > 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return 'video/webm';
-  if (bytes.length > 4 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46) return 'video/x-msvideo';
+  if (bytes.length > 12 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70)
+    return 'video/mp4';
+  if (bytes.length > 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3)
+    return 'video/webm';
+  if (bytes.length > 4 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46)
+    return 'video/x-msvideo';
   return null;
 }
 
@@ -211,7 +246,8 @@ export function zonedToUtc(localIso: string, timeZone: string): number {
   };
   let t = wall - offsetAt(wall);
   t = wall - offsetAt(t);
-  if (t + offsetAt(t) !== wall) throw new Error('That local time does not exist in this timezone (daylight-saving gap).');
+  if (t + offsetAt(t) !== wall)
+    throw new Error('That local time does not exist in this timezone (daylight-saving gap).');
   return t;
 }
 
@@ -269,13 +305,16 @@ interface VideoResource {
 }
 
 /** Fetch a video and verify it belongs to the connected channel. */
-async function ownedVideo(c: Ctx, videoId: string): Promise<{ video: VideoResource; channel: { id: string; title: string } } | ToolResult> {
+async function ownedVideo(
+  c: Ctx,
+  videoId: string
+): Promise<{ video: VideoResource; channel: { id: string; title: string } } | ToolResult> {
   if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) return fail('Invalid YouTube video ID.');
   const ch = await myChannel(c);
   if ('content' in ch) return ch;
   const res = await c.deps.fetch(
     `${YT}/videos?part=snippet,status,processingDetails&id=${encodeURIComponent(videoId)}`,
-    { headers: c.auth },
+    { headers: c.auth }
   );
   if (!res.ok) return fail(await apiError(res, c.token));
   const j = await res.json<{ items?: VideoResource[] }>();
@@ -342,7 +381,11 @@ async function fetchSource(c: Ctx, url: string, max: number): Promise<Uint8Array
     const bad = unsafeSourceUrl(current);
     if (bad) return fail(hop ? `Redirect rejected: ${bad}` : bad);
     try {
-      res = await c.deps.fetch(current, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS) });
+      res = await c.deps.fetch(current, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
+      });
     } catch {
       return fail('Could not download the source file.');
     }
@@ -358,9 +401,11 @@ async function fetchSource(c: Ctx, url: string, max: number): Promise<Uint8Array
   if (!res) return fail(`Too many redirects (max ${MAX_REDIRECTS}).`);
   if (!res.ok) return fail(`Source download failed (HTTP ${res.status}).`);
   const ct = (res.headers.get('content-type') ?? '').toLowerCase();
-  if (/^(text\/|application\/(json|xml|javascript))/.test(ct)) return fail(`Source returned ${ct.split(';')[0]}, not a media file.`);
+  if (/^(text\/|application\/(json|xml|javascript))/.test(ct))
+    return fail(`Source returned ${ct.split(';')[0]}, not a media file.`);
   const declared = res.headers.get('content-length');
-  if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > max)) return fail(`Source file is ${declared} bytes; the limit is ${max}.`);
+  if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > max))
+    return fail(`Source file is ${declared} bytes; the limit is ${max}.`);
   if (!res.body) return fail('Source file is empty.');
   // Stream with a hard cap, so a missing/false Content-Length cannot exhaust memory.
   const reader = res.body.getReader();
@@ -377,7 +422,8 @@ async function fetchSource(c: Ctx, url: string, max: number): Promise<Uint8Array
     chunks.push(value);
   }
   if (total === 0) return fail('Source file is empty.');
-  if (declared !== null && Number(declared) !== total) return fail('Source download was truncated (size does not match Content-Length).');
+  if (declared !== null && Number(declared) !== total)
+    return fail('Source download was truncated (size does not match Content-Length).');
   const buf = new Uint8Array(total);
   let o = 0;
   for (const ch of chunks) {
@@ -398,7 +444,7 @@ export async function resumableSend(
   c: Ctx,
   sessionUri: string,
   bytes: Uint8Array,
-  contentType: string,
+  contentType: string
 ): Promise<{ id: string; attempts: number } | ToolResult> {
   const total = bytes.byteLength;
   let offset = 0;
@@ -423,13 +469,19 @@ export async function resumableSend(
       return { id: j.id, attempts: attempt };
     }
     if (res && res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
-      return fail(await apiError(res, c.token), { attempts: attempt, note: 'Non-retryable. No video was created by a retry.' });
+      return fail(await apiError(res, c.token), {
+        attempts: attempt,
+        note: 'Non-retryable. No video was created by a retry.',
+      });
     }
     // Retryable: ask the session for its committed range before resending anything.
     await c.deps.sleep(Math.min(16000, 1000 * 2 ** (attempt - 1)));
     let probe: Response;
     try {
-      probe = await c.deps.fetch(sessionUri, { method: 'PUT', headers: { ...c.auth, 'Content-Range': `bytes */${total}` } });
+      probe = await c.deps.fetch(sessionUri, {
+        method: 'PUT',
+        headers: { ...c.auth, 'Content-Range': `bytes */${total}` },
+      });
     } catch {
       continue; // keep the same offset, retry
     }
@@ -443,10 +495,15 @@ export async function resumableSend(
       continue;
     }
     if (probe.status === 404 || probe.status === 410) {
-      return fail('The upload session expired. Nothing was published; start a new upload with the same idempotency_key after checking unfaded_upload_status.', { attempts: attempt });
+      return fail(
+        'The upload session expired. Nothing was published; start a new upload with the same idempotency_key after checking unfaded_upload_status.',
+        { attempts: attempt }
+      );
     }
   }
-  return fail(`Upload did not complete after ${MAX_UPLOAD_ATTEMPTS} attempts. The session may still be resumable; no duplicate was created.`);
+  return fail(
+    `Upload did not complete after ${MAX_UPLOAD_ATTEMPTS} attempts. The session may still be resumable; no duplicate was created.`
+  );
 }
 
 // ---------- tool registration ----------
@@ -461,7 +518,9 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
   /** Common guard: token + mcp:write scope. Returns a context or an error result. */
   const guard = (): Ctx | ToolResult => {
     if (!deps.hasWriteScope)
-      return fail('This tool needs the mcp:write permission, which this connection was not granted. Reconnect and approve mcp:write.');
+      return fail(
+        'This tool needs the mcp:write permission, which this connection was not granted. Reconnect and approve mcp:write.'
+      );
     if (!deps.token) return fail('Google access token is missing. Please reconnect Google.');
     return { deps, token: deps.token, auth: { Authorization: `Bearer ${deps.token}` } };
   };
@@ -479,103 +538,185 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
         idempotency_key: z
           .string()
           .regex(/^[a-z0-9-]{8,40}$/)
-          .describe('Stable key for this upload (e.g. a slug). Re-calling with the same key returns the existing video instead of uploading again.'),
-        expected_channel_id: z.string().describe('Channel ID the user expects (from unfaded_list_channels). Must match the connected channel.'),
+          .describe(
+            'Stable key for this upload (e.g. a slug). Re-calling with the same key returns the existing video instead of uploading again.'
+          ),
+        expected_channel_id: z
+          .string()
+          .describe('Channel ID the user expects (from unfaded_list_channels). Must match the connected channel.'),
         title: z.string().min(1).max(100),
         description: z.string().max(5000),
         tags: z.array(z.string()).max(60).optional(),
-        category_id: z.string().regex(/^\d+$/).describe('YouTube category ID, e.g. "25" News & Politics, "27" Education.'),
+        category_id: z
+          .string()
+          .regex(/^\d+$/)
+          .describe('YouTube category ID, e.g. "25" News & Politics, "27" Education.'),
         made_for_kids: z.boolean().describe('Audience declaration. Required; never assume.'),
         contains_synthetic_media: z.boolean().describe('Altered/synthetic content disclosure. Required; never assume.'),
         privacy_status: z.enum(['private', 'unlisted']).default('private'),
         default_language: z.string().optional(),
-        sha256: z.string().regex(/^[a-f0-9]{64}$/).optional().describe('Optional checksum of the file; upload is refused on mismatch.'),
+        sha256: z
+          .string()
+          .regex(/^[a-f0-9]{64}$/)
+          .optional()
+          .describe('Optional checksum of the file; upload is refused on mismatch.'),
         allow_duplicate_title: z.boolean().default(false),
       },
-      annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     },
     async (a) => {
       const c = guard();
       if ('content' in c) return c;
-      if ((a.privacy_status as string) === 'public') return fail('Public upload is not allowed. Upload private/unlisted, then use unfaded_publish_video.');
+      if ((a.privacy_status as string) === 'public')
+        return fail('Public upload is not allowed. Upload private/unlisted, then use unfaded_publish_video.');
       const ch = await myChannel(c);
       if ('content' in ch) return ch;
       if (ch.id !== a.expected_channel_id)
-        return fail('expected_channel_id does not match the connected channel. Refusing to upload.', { connectedChannel: ch.title });
+        return fail('expected_channel_id does not match the connected channel. Refusing to upload.', {
+          connectedChannel: ch.title,
+        });
       const tags: string[] = [...(a.tags ?? [])];
       const tagChars = tags.reduce((n, t) => n + t.length + (t.includes(' ') ? 2 : 0) + 1, 0);
-      if (tagChars + IDEM_TAG(a.idempotency_key).length > 500) return fail('Tags exceed YouTube’s 500-character limit.');
+      if (tagChars + IDEM_TAG(a.idempotency_key).length > 500)
+        return fail('Tags exceed YouTube’s 500-character limit.');
 
-      // Duplicate prevention: look through recent uploads for the idempotency tag or the same title.
-      const up = await c.deps.fetch(`${YT}/channels?part=contentDetails&id=${ch.id}`, { headers: c.auth });
-      if (!up.ok) return fail(await apiError(up, c.token));
-      const uploads = (await up.json<any>()).items?.[0]?.contentDetails?.relatedPlaylists?.uploads as string | undefined;
-      if (uploads) {
-        const pl = await c.deps.fetch(`${YT}/playlistItems?part=contentDetails&maxResults=50&playlistId=${uploads}`, { headers: c.auth });
-        if (!pl.ok) return fail(await apiError(pl, c.token));
-        const ids = ((await pl.json<any>()).items ?? []).map((i: any) => i.contentDetails?.videoId).filter(Boolean);
-        if (ids.length) {
-          const vr = await c.deps.fetch(`${YT}/videos?part=snippet,status&id=${ids.join(',')}`, { headers: c.auth });
-          if (!vr.ok) return fail(await apiError(vr, c.token));
-          const vids = ((await vr.json<any>()).items ?? []) as VideoResource[];
-          const same = vids.find((v) => (v.snippet.tags ?? []).includes(IDEM_TAG(a.idempotency_key)));
-          if (same)
-            return ok({ duplicatePrevented: true, reason: 'A video with this idempotency_key already exists. Nothing uploaded.', videoId: same.id, privacyStatus: same.status.privacyStatus, watchUrl: watchUrl(same.id) });
-          const recent = vids.find(
-            (v) => v.snippet.title === a.title && c.deps.now() - Date.parse(v.snippet.publishedAt ?? '0') < DUPLICATE_WINDOW_MS,
-          );
-          if (recent && !a.allow_duplicate_title)
-            return fail('A video with the same title was uploaded in the last 24 h. Refusing to create a possible duplicate.', { videoId: recent.id, watchUrl: watchUrl(recent.id), hint: 'Set allow_duplicate_title only if the user confirms a second copy is intended.' });
+      // Layer 1+2: in-isolate lock and persistent KV record for (channel, idempotency_key).
+      const store = new IdempotencyStore(c.deps.kv, c.deps.now, () => c.deps.sleep(250));
+      const claim = await store.claim(ch.id, a.idempotency_key);
+      if (claim.status === 'done')
+        return ok({
+          duplicatePrevented: true,
+          reason: 'This idempotency_key already produced a video. Nothing uploaded.',
+          videoId: claim.videoId,
+          watchUrl: watchUrl(claim.videoId),
+        });
+      if (claim.status === 'busy')
+        return fail(
+          'An upload with this idempotency_key is already in progress. Nothing uploaded; check unfaded_upload_status later.',
+          { since: new Date(claim.since).toISOString(), retryable: true }
+        );
+      const titleHash = await sha256Hex(a.title);
+      let videoId: string | null = null;
+      try {
+        if (!a.allow_duplicate_title) {
+          const prior = await store.recentTitle(ch.id, titleHash);
+          if (prior)
+            return fail(
+              'A video with the same title was uploaded in the last 24 h. Refusing to create a possible duplicate.',
+              { videoId: prior, watchUrl: watchUrl(prior) }
+            );
+        }
+        const result = await (async (): Promise<ToolResult> => {
+          // Duplicate prevention: look through recent uploads for the idempotency tag or the same title.
+          const up = await c.deps.fetch(`${YT}/channels?part=contentDetails&id=${ch.id}`, { headers: c.auth });
+          if (!up.ok) return fail(await apiError(up, c.token));
+          const uploads = (await up.json<any>()).items?.[0]?.contentDetails?.relatedPlaylists?.uploads as
+            | string
+            | undefined;
+          if (uploads) {
+            const pl = await c.deps.fetch(
+              `${YT}/playlistItems?part=contentDetails&maxResults=50&playlistId=${uploads}`,
+              { headers: c.auth }
+            );
+            if (!pl.ok) return fail(await apiError(pl, c.token));
+            const ids = ((await pl.json<any>()).items ?? []).map((i: any) => i.contentDetails?.videoId).filter(Boolean);
+            if (ids.length) {
+              const vr = await c.deps.fetch(`${YT}/videos?part=snippet,status&id=${ids.join(',')}`, {
+                headers: c.auth,
+              });
+              if (!vr.ok) return fail(await apiError(vr, c.token));
+              const vids = ((await vr.json<any>()).items ?? []) as VideoResource[];
+              const same = vids.find((v) => (v.snippet.tags ?? []).includes(IDEM_TAG(a.idempotency_key)));
+              if (same) {
+                videoId = same.id;
+                return ok({
+                  duplicatePrevented: true,
+                  reason: 'A video with this idempotency_key already exists. Nothing uploaded.',
+                  videoId: same.id,
+                  privacyStatus: same.status.privacyStatus,
+                  watchUrl: watchUrl(same.id),
+                });
+              }
+              const recent = vids.find(
+                (v) =>
+                  v.snippet.title === a.title &&
+                  c.deps.now() - Date.parse(v.snippet.publishedAt ?? '0') < DUPLICATE_WINDOW_MS
+              );
+              if (recent && !a.allow_duplicate_title)
+                return fail(
+                  'A video with the same title was uploaded in the last 24 h. Refusing to create a possible duplicate.',
+                  {
+                    videoId: recent.id,
+                    watchUrl: watchUrl(recent.id),
+                    hint: 'Set allow_duplicate_title only if the user confirms a second copy is intended.',
+                  }
+                );
+            }
+          }
+
+          const bytes = await fetchSource(c, a.source_url, MAX_VIDEO_BYTES);
+          if (!(bytes instanceof Uint8Array)) return bytes;
+          const mime = sniffVideo(bytes);
+          if (!mime) return fail('The source file is not a recognised video container (MP4/MOV/WebM/AVI).');
+          if (a.sha256 && (await sha256Hex(bytes.buffer as ArrayBuffer)) !== a.sha256)
+            return fail('sha256 mismatch: the downloaded file is not the expected one. Nothing uploaded.');
+
+          const metadata = {
+            snippet: {
+              title: a.title,
+              description: a.description,
+              tags: [...tags, IDEM_TAG(a.idempotency_key)],
+              categoryId: a.category_id,
+              ...(a.default_language
+                ? { defaultLanguage: a.default_language, defaultAudioLanguage: a.default_language }
+                : {}),
+            },
+            status: {
+              privacyStatus: a.privacy_status ?? 'private',
+              selfDeclaredMadeForKids: a.made_for_kids,
+              containsSyntheticMedia: a.contains_synthetic_media,
+            },
+          };
+          const init = await c.deps.fetch(`${YT_UPLOAD}/videos?uploadType=resumable&part=snippet,status`, {
+            method: 'POST',
+            headers: {
+              ...c.auth,
+              'Content-Type': 'application/json; charset=UTF-8',
+              'X-Upload-Content-Length': String(bytes.byteLength),
+              'X-Upload-Content-Type': mime,
+            },
+            body: JSON.stringify(metadata),
+          });
+          if (!init.ok)
+            return fail(await apiError(init, c.token), { note: 'Upload session was not created. Nothing uploaded.' });
+          const session = init.headers.get('location');
+          if (!session || !isGoogleUploadSession(session))
+            return fail('YouTube did not return a valid upload session. Nothing uploaded.');
+          const done = await resumableSend(c, session, bytes, mime);
+          if ('content' in done) return done;
+          videoId = done.id;
+          return ok({
+            uploaded: true,
+            videoId: done.id,
+            privacyStatus: metadata.status.privacyStatus,
+            channel: ch.title,
+            bytes: bytes.byteLength,
+            attempts: done.attempts,
+            watchUrl: watchUrl(done.id),
+            studioUrl: `https://studio.youtube.com/video/${done.id}/edit`,
+            next: 'Processing continues on YouTube. Check unfaded_upload_status before setting a thumbnail. This upload is NOT approval to publish publicly.',
+          });
+        })();
+        return result;
+      } finally {
+        if (videoId) {
+          await store.complete(ch.id, a.idempotency_key, claim.owner, videoId);
+          await store.rememberTitle(ch.id, titleHash, videoId);
+        } else {
+          await store.release(ch.id, a.idempotency_key, claim.owner);
         }
       }
-
-      const bytes = await fetchSource(c, a.source_url, MAX_VIDEO_BYTES);
-      if (!(bytes instanceof Uint8Array)) return bytes;
-      const mime = sniffVideo(bytes);
-      if (!mime) return fail('The source file is not a recognised video container (MP4/MOV/WebM/AVI).');
-      if (a.sha256 && (await sha256Hex(bytes.buffer as ArrayBuffer)) !== a.sha256) return fail('sha256 mismatch: the downloaded file is not the expected one. Nothing uploaded.');
-
-      const metadata = {
-        snippet: {
-          title: a.title,
-          description: a.description,
-          tags: [...tags, IDEM_TAG(a.idempotency_key)],
-          categoryId: a.category_id,
-          ...(a.default_language ? { defaultLanguage: a.default_language, defaultAudioLanguage: a.default_language } : {}),
-        },
-        status: {
-          privacyStatus: a.privacy_status ?? 'private',
-          selfDeclaredMadeForKids: a.made_for_kids,
-          containsSyntheticMedia: a.contains_synthetic_media,
-        },
-      };
-      const init = await c.deps.fetch(`${YT_UPLOAD}/videos?uploadType=resumable&part=snippet,status`, {
-        method: 'POST',
-        headers: {
-          ...c.auth,
-          'Content-Type': 'application/json; charset=UTF-8',
-          'X-Upload-Content-Length': String(bytes.byteLength),
-          'X-Upload-Content-Type': mime,
-        },
-        body: JSON.stringify(metadata),
-      });
-      if (!init.ok) return fail(await apiError(init, c.token), { note: 'Upload session was not created. Nothing uploaded.' });
-      const session = init.headers.get('location');
-      if (!session || !isGoogleUploadSession(session)) return fail('YouTube did not return a valid upload session. Nothing uploaded.');
-      const done = await resumableSend(c, session, bytes, mime);
-      if ('content' in done) return done;
-      return ok({
-        uploaded: true,
-        videoId: done.id,
-        privacyStatus: metadata.status.privacyStatus,
-        channel: ch.title,
-        bytes: bytes.byteLength,
-        attempts: done.attempts,
-        watchUrl: watchUrl(done.id),
-        studioUrl: `https://studio.youtube.com/video/${done.id}/edit`,
-        next: 'Processing continues on YouTube. Check unfaded_upload_status before setting a thumbnail. This upload is NOT approval to publish publicly.',
-      });
-    },
+    }
   );
 
   // 2. thumbnail ------------------------------------------------------------
@@ -588,7 +729,7 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
         video_id: z.string(),
         source_url: z.string(),
       },
-      annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     },
     async (a) => {
       const c = guard();
@@ -597,9 +738,20 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
       if ('content' in own) return own;
       const p = own.video.processingDetails?.processingStatus;
       if (own.video.status.uploadStatus === 'failed' || own.video.status.uploadStatus === 'rejected' || p === 'failed')
-        return fail('The video failed processing on YouTube; a thumbnail cannot be set.', { uploadStatus: own.video.status.uploadStatus, processingStatus: p });
-      if (p && p !== 'succeeded' && p !== 'terminated' && own.video.processingDetails?.thumbnailsAvailability !== 'available')
-        return fail('The video is still processing. Try again after unfaded_upload_status shows processingStatus "succeeded".', { processingStatus: p, retryable: true });
+        return fail('The video failed processing on YouTube; a thumbnail cannot be set.', {
+          uploadStatus: own.video.status.uploadStatus,
+          processingStatus: p,
+        });
+      if (
+        p &&
+        p !== 'succeeded' &&
+        p !== 'terminated' &&
+        own.video.processingDetails?.thumbnailsAvailability !== 'available'
+      )
+        return fail(
+          'The video is still processing. Try again after unfaded_upload_status shows processingStatus "succeeded".',
+          { processingStatus: p, retryable: true }
+        );
       const img = await fetchSource(c, a.source_url, MAX_THUMB_BYTES);
       if (!(img instanceof Uint8Array)) return img;
       const mime = sniffImage(img);
@@ -611,12 +763,21 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
       });
       if (!res.ok) {
         const msg = await apiError(res, c.token);
-        const hint = res.status === 403 ? 'The channel may need phone verification for custom thumbnails, or the scope may be insufficient.' : undefined;
+        const hint =
+          res.status === 403
+            ? 'The channel may need phone verification for custom thumbnails, or the scope may be insufficient.'
+            : undefined;
         return fail(msg, { hint });
       }
       const j = await res.json<any>();
-      return ok({ thumbnailSet: true, videoId: a.video_id, mime, bytes: img.byteLength, url: j.items?.[0]?.maxres?.url ?? j.items?.[0]?.default?.url ?? null });
-    },
+      return ok({
+        thumbnailSet: true,
+        videoId: a.video_id,
+        mime,
+        bytes: img.byteLength,
+        url: j.items?.[0]?.maxres?.url ?? j.items?.[0]?.default?.url ?? null,
+      });
+    }
   );
 
   // 3. metadata ---------------------------------------------------------------
@@ -648,18 +809,39 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
       if ('content' in own) return own;
       const v = own.video;
       const change: Record<string, unknown> = {};
-      for (const k of ['title', 'description', 'tags', 'category_id', 'default_language', 'made_for_kids', 'contains_synthetic_media'])
+      for (const k of [
+        'title',
+        'description',
+        'tags',
+        'category_id',
+        'default_language',
+        'made_for_kids',
+        'contains_synthetic_media',
+      ])
         if (a[k] !== undefined) change[k] = a[k];
       if (!Object.keys(change).length) return fail('No fields to change were given.');
 
       const snippet = writableSnippet(v.snippet);
       const status = writableStatus(v.status);
-      const before = { title: snippet.title, description: snippet.description, tags: snippet.tags, category_id: snippet.categoryId, default_language: snippet.defaultLanguage ?? null, made_for_kids: status.selfDeclaredMadeForKids ?? v.status.madeForKids ?? null, contains_synthetic_media: status.containsSyntheticMedia ?? 'not readable via API' };
-      const diff = Object.fromEntries(Object.entries(change).map(([k, val]) => [k, { from: (before as any)[k], to: val }]));
+      const before = {
+        title: snippet.title,
+        description: snippet.description,
+        tags: snippet.tags,
+        category_id: snippet.categoryId,
+        default_language: snippet.defaultLanguage ?? null,
+        made_for_kids: status.selfDeclaredMadeForKids ?? v.status.madeForKids ?? null,
+        contains_synthetic_media: status.containsSyntheticMedia ?? 'not readable via API',
+      };
+      const diff = Object.fromEntries(
+        Object.entries(change).map(([k, val]) => [k, { from: (before as any)[k], to: val }])
+      );
 
       if (typeof change.description === 'string') {
         const lost = droppedAttribution(String(snippet.description ?? ''), change.description);
-        if (lost.length) return fail('The new description removes attribution/licence text. Refusing; keep these lines verbatim.', { missingLines: lost });
+        if (lost.length)
+          return fail('The new description removes attribution/licence text. Refusing; keep these lines verbatim.', {
+            missingLines: lost,
+          });
       }
       // Preserve the idempotency tag that guards against duplicate uploads.
       if (Array.isArray(change.tags)) {
@@ -669,8 +851,23 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
 
       const token = await confirmationToken(c.token, 'metadata', v.id, v.etag, change, c.deps.now());
       if (a.mode === 'preview')
-        return ok({ preview: true, videoId: v.id, channel: own.channel.title, diff, confirmation_token: token, note: 'Show this diff to the user. Execute only after explicit approval, with identical fields.' });
-      const bad = await verifyConfirmation(a.confirmation_token, c.token, 'metadata', v.id, v.etag, change, c.deps.now());
+        return ok({
+          preview: true,
+          videoId: v.id,
+          channel: own.channel.title,
+          diff,
+          confirmation_token: token,
+          note: 'Show this diff to the user. Execute only after explicit approval, with identical fields.',
+        });
+      const bad = await verifyConfirmation(
+        a.confirmation_token,
+        c.token,
+        'metadata',
+        v.id,
+        v.etag,
+        change,
+        c.deps.now()
+      );
       if (bad) return fail(bad);
 
       if (change.title !== undefined) snippet.title = change.title;
@@ -679,7 +876,8 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
       if (change.category_id !== undefined) snippet.categoryId = change.category_id;
       if (change.default_language !== undefined) snippet.defaultLanguage = change.default_language;
       if (change.made_for_kids !== undefined) status.selfDeclaredMadeForKids = change.made_for_kids;
-      if (change.contains_synthetic_media !== undefined) status.containsSyntheticMedia = change.contains_synthetic_media;
+      if (change.contains_synthetic_media !== undefined)
+        status.containsSyntheticMedia = change.contains_synthetic_media;
       const touchStatus = change.made_for_kids !== undefined || change.contains_synthetic_media !== undefined;
       const parts = touchStatus ? 'snippet,status' : 'snippet';
       const res = await c.deps.fetch(`${YT}/videos?part=${parts}`, {
@@ -689,7 +887,7 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
       });
       if (!res.ok) return fail(await apiError(res, c.token));
       return ok({ updated: true, videoId: v.id, changed: Object.keys(change) });
-    },
+    }
   );
 
   // 4. schedule ---------------------------------------------------------------
@@ -718,7 +916,8 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
         return fail((e as Error).message);
       }
       if (at <= c.deps.now()) return fail('That time is in the past. Refusing to schedule.');
-      if (at - c.deps.now() < MIN_SCHEDULE_LEAD_MS) return fail('Scheduling must be at least 15 minutes in the future.');
+      if (at - c.deps.now() < MIN_SCHEDULE_LEAD_MS)
+        return fail('Scheduling must be at least 15 minutes in the future.');
       const own = await ownedVideo(c, a.video_id);
       if ('content' in own) return own;
       const v = own.video;
@@ -734,8 +933,22 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
         willBecomePublicAt: { local: `${a.publish_at_local} (${a.timezone})`, utc: publishAt },
         mechanism: 'The video is set to PRIVATE with status.publishAt; YouTube switches it to PUBLIC at that time.',
       };
-      if (a.mode === 'preview') return ok({ preview: true, ...summary, confirmation_token: token, note: 'Scheduling = approval to go public at that time. Execute only after the user explicitly approves this exact schedule.' });
-      const bad = await verifyConfirmation(a.confirmation_token, c.token, 'schedule', v.id, v.etag, change, c.deps.now());
+      if (a.mode === 'preview')
+        return ok({
+          preview: true,
+          ...summary,
+          confirmation_token: token,
+          note: 'Scheduling = approval to go public at that time. Execute only after the user explicitly approves this exact schedule.',
+        });
+      const bad = await verifyConfirmation(
+        a.confirmation_token,
+        c.token,
+        'schedule',
+        v.id,
+        v.etag,
+        change,
+        c.deps.now()
+      );
       if (bad) return fail(bad);
       const status = { ...writableStatus(v.status), privacyStatus: 'private', publishAt };
       const res = await c.deps.fetch(`${YT}/videos?part=status`, {
@@ -745,7 +958,7 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
       });
       if (!res.ok) return fail(await apiError(res, c.token));
       return ok({ scheduled: true, ...summary });
-    },
+    }
   );
 
   // 5. publish ----------------------------------------------------------------
@@ -769,9 +982,13 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
       const own = await ownedVideo(c, a.video_id);
       if ('content' in own) return own;
       const v = own.video;
-      if (v.status.privacyStatus === 'public') return ok({ alreadyPublic: true, videoId: v.id, watchUrl: watchUrl(v.id) });
+      if (v.status.privacyStatus === 'public')
+        return ok({ alreadyPublic: true, videoId: v.id, watchUrl: watchUrl(v.id) });
       if (v.status.uploadStatus !== 'processed')
-        return fail('The video has not finished processing; publish after unfaded_upload_status shows uploadStatus "processed".', { uploadStatus: v.status.uploadStatus });
+        return fail(
+          'The video has not finished processing; publish after unfaded_upload_status shows uploadStatus "processed".',
+          { uploadStatus: v.status.uploadStatus }
+        );
       const change = { privacyStatus: 'public' };
       const token = await confirmationToken(c.token, 'publish', v.id, v.etag, change, c.deps.now());
       const summary = {
@@ -785,11 +1002,27 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
         scheduledPublishAt: v.status.publishAt ?? null,
         targetVisibility: 'public',
         madeForKids: v.status.selfDeclaredMadeForKids ?? v.status.madeForKids ?? null,
-        containsSyntheticMedia: v.status.containsSyntheticMedia ?? 'not readable via API (videos.list does not return it); the value set at upload is preserved',
+        containsSyntheticMedia:
+          v.status.containsSyntheticMedia ??
+          'not readable via API (videos.list does not return it); the value set at upload is preserved',
         watchUrl: watchUrl(v.id),
       };
-      if (a.mode === 'preview') return ok({ preview: true, ...summary, confirmation_token: token, note: 'Show every field above to the user. Execute only after explicit approval to publish this video publicly.' });
-      const bad = await verifyConfirmation(a.confirmation_token, c.token, 'publish', v.id, v.etag, change, c.deps.now());
+      if (a.mode === 'preview')
+        return ok({
+          preview: true,
+          ...summary,
+          confirmation_token: token,
+          note: 'Show every field above to the user. Execute only after explicit approval to publish this video publicly.',
+        });
+      const bad = await verifyConfirmation(
+        a.confirmation_token,
+        c.token,
+        'publish',
+        v.id,
+        v.etag,
+        change,
+        c.deps.now()
+      );
       if (bad) return fail(bad);
       const status = writableStatus(v.status);
       delete status.publishAt;
@@ -801,14 +1034,15 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
       });
       if (!res.ok) return fail(await apiError(res, c.token));
       return ok({ published: true, ...summary, currentVisibility: 'public' });
-    },
+    }
   );
 
   // 6. status (read-only) -----------------------------------------------------
   server.registerTool(
     'unfaded_upload_status',
     {
-      description: 'Read upload/processing status, privacy, schedule, thumbnail and watch URL of a connected-channel video. Read-only.',
+      description:
+        'Read upload/processing status, privacy, schedule, thumbnail and watch URL of a connected-channel video. Read-only.',
       inputSchema: { video_id: z.string() },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
@@ -835,6 +1069,6 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
         thumbnail: bestThumb(v.snippet),
         watchUrl: watchUrl(v.id),
       });
-    },
+    }
   );
 }
