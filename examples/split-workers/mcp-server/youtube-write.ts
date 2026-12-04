@@ -22,6 +22,9 @@ export const MAX_THUMB_BYTES = 2 * 1024 * 1024; // YouTube thumbnail limit
 export const MIN_SCHEDULE_LEAD_MS = 15 * 60 * 1000;
 export const DUPLICATE_WINDOW_MS = 24 * 60 * 60 * 1000;
 const MAX_UPLOAD_ATTEMPTS = 5;
+export const CONFIRM_TTL_MS = 10 * 60 * 1000;
+const MAX_REDIRECTS = 3;
+const SOURCE_TIMEOUT_MS = 60_000;
 
 /** Lines that carry attribution / licence text and must survive a description edit. */
 const ATTRIBUTION_RE = /(CC[ -]?BY|CC0|creative ?commons|public domain|licen[cs]e|attribution|photo:|credit|courtesy of|via wikimedia)/i;
@@ -89,14 +92,75 @@ export function stable(v: unknown): string {
   return JSON.stringify(v);
 }
 
-/** Confirmation token: binds operation + video + current etag + exact requested change. */
-export async function confirmationToken(op: string, videoId: string, etag: string, change: unknown): Promise<string> {
-  return (await sha256Hex(`${op}|${videoId}|${etag}|${stable(change)}`)).slice(0, 32);
+/**
+ * Confirmation token = `<issuedAtMs>.<HMAC>`.
+ * HMAC-SHA256 over op + video + current etag + exact change + issue time, keyed with a value
+ * derived from the Google access token (never shown to the client), so the token
+ * - cannot be computed by the client without calling preview,
+ * - expires after CONFIRM_TTL_MS (and at the latest when the access token rotates),
+ * - cannot be replayed after execute (the video's etag changes), or reused for another op/video/change.
+ */
+async function hmacHex(secret: string, msg: string): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(`unfaded-confirm|${secret}`), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(msg));
+  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+export async function confirmationToken(secret: string, op: string, videoId: string, etag: string, change: unknown, issuedAt: number): Promise<string> {
+  return `${issuedAt}.${(await hmacHex(secret, `${op}|${videoId}|${etag}|${stable(change)}|${issuedAt}`)).slice(0, 40)}`;
+}
+export async function verifyConfirmation(
+  token: string | undefined, secret: string, op: string, videoId: string, etag: string, change: unknown, now: number,
+): Promise<string | null> {
+  if (!token) return 'confirmation_token is missing. Run preview and get the user\'s explicit approval first.';
+  const iat = Number(token.split('.')[0]);
+  if (!Number.isFinite(iat) || iat > now + 60_000) return 'confirmation_token is invalid.';
+  if (now - iat > CONFIRM_TTL_MS) return 'confirmation_token has expired (10 minutes). Run preview again and get approval again.';
+  const expect = await confirmationToken(secret, op, videoId, etag, change, iat);
+  if (expect.length !== token.length) return 'confirmation_token does not match this video state or these fields. Run preview again.';
+  let diff = 0;
+  for (let i = 0; i < expect.length; i++) diff |= expect.charCodeAt(i) ^ token.charCodeAt(i);
+  return diff === 0 ? null : 'confirmation_token does not match this video state or these fields (the video may have changed). Run preview again.';
 }
 
 export function isHttps(url: string): boolean {
   try {
     return new URL(url).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * SSRF guard for user-supplied source URLs. Returns an error message, or null if allowed.
+ * Only https on the default port, public DNS hostnames, no IP literals, no credentials,
+ * no local/internal names. Applied to the first URL and to every redirect hop.
+ */
+export function unsafeSourceUrl(raw: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return 'source_url is not a valid URL.';
+  }
+  if (u.protocol !== 'https:') return 'source_url must be an https:// URL.';
+  if (u.username || u.password) return 'source_url must not contain credentials.';
+  if (u.port && u.port !== '443') return 'source_url must use the default https port.';
+  const h = u.hostname.toLowerCase().replace(/\.$/, '');
+  if (!h.includes('.')) return 'source_url must use a public hostname.';
+  if (h.startsWith('[') || /^[\d.]+$/.test(h) || /^0x/i.test(h) || /^\d+$/.test(h.split('.').pop() ?? ''))
+    return 'source_url must use a hostname, not an IP address.';
+  if (/(^|\.)(localhost|local|internal|intranet|lan|home|corp|localdomain|arpa)$/.test(h)) return 'source_url points to a local/internal name.';
+  return null;
+}
+
+/** Only Google's resumable-upload endpoint may receive the bearer token on upload PUTs. */
+export function isGoogleUploadSession(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    return (
+      u.protocol === 'https:' && u.hostname === 'www.googleapis.com' && !u.port && u.searchParams.has('upload_id') &&
+      (u.pathname === '/upload/youtube/v3/videos' || u.pathname === '/resumable/upload/youtube/v3/videos')
+    );
   } catch {
     return false;
   }
@@ -229,7 +293,10 @@ function writableStatus(s: VideoResource['status']) {
     license: s.license,
     embeddable: s.embeddable,
     publicStatsViewable: s.publicStatsViewable,
-    selfDeclaredMadeForKids: s.selfDeclaredMadeForKids ?? s.madeForKids,
+    // Omitted selfDeclaredMadeForKids / containsSyntheticMedia are PRESERVED by videos.update
+    // (API discovery rev 20261203). containsSyntheticMedia is not returned by videos.list, so it is
+    // normally omitted here and therefore preserved.
+    selfDeclaredMadeForKids: s.selfDeclaredMadeForKids,
     containsSyntheticMedia: s.containsSyntheticMedia,
   };
   if (s.publishAt) out.publishAt = s.publishAt;
@@ -268,19 +335,55 @@ export function droppedAttribution(before: string, after: string): string[] {
 }
 
 async function fetchSource(c: Ctx, url: string, max: number): Promise<Uint8Array | ToolResult> {
-  if (!isHttps(url)) return fail('source_url must be an https:// URL.');
-  let res: Response;
-  try {
-    res = await c.deps.fetch(url, { redirect: 'follow' });
-  } catch {
-    return fail('Could not download the source file.');
+  // The Google token is never sent to the source host: only plain GETs, no auth headers.
+  let current = url;
+  let res: Response | null = null;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const bad = unsafeSourceUrl(current);
+    if (bad) return fail(hop ? `Redirect rejected: ${bad}` : bad);
+    try {
+      res = await c.deps.fetch(current, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS) });
+    } catch {
+      return fail('Could not download the source file.');
+    }
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc) return fail('Source redirect without a Location header.');
+      current = new URL(loc, current).toString();
+      res = null;
+      continue;
+    }
+    break;
   }
+  if (!res) return fail(`Too many redirects (max ${MAX_REDIRECTS}).`);
   if (!res.ok) return fail(`Source download failed (HTTP ${res.status}).`);
-  const len = Number(res.headers.get('content-length') ?? '0');
-  if (len > max) return fail(`Source file is ${len} bytes; the limit is ${max}.`);
-  const buf = new Uint8Array(await res.arrayBuffer());
-  if (buf.byteLength > max) return fail(`Source file exceeds the ${max}-byte limit.`);
-  if (buf.byteLength === 0) return fail('Source file is empty.');
+  const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+  if (/^(text\/|application\/(json|xml|javascript))/.test(ct)) return fail(`Source returned ${ct.split(';')[0]}, not a media file.`);
+  const declared = res.headers.get('content-length');
+  if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > max)) return fail(`Source file is ${declared} bytes; the limit is ${max}.`);
+  if (!res.body) return fail('Source file is empty.');
+  // Stream with a hard cap, so a missing/false Content-Length cannot exhaust memory.
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel();
+      return fail(`Source file exceeds the ${max}-byte limit.`);
+    }
+    chunks.push(value);
+  }
+  if (total === 0) return fail('Source file is empty.');
+  if (declared !== null && Number(declared) !== total) return fail('Source download was truncated (size does not match Content-Length).');
+  const buf = new Uint8Array(total);
+  let o = 0;
+  for (const ch of chunks) {
+    buf.set(ch, o);
+    o += ch.byteLength;
+  }
   return buf;
 }
 
@@ -458,7 +561,7 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
       });
       if (!init.ok) return fail(await apiError(init, c.token), { note: 'Upload session was not created. Nothing uploaded.' });
       const session = init.headers.get('location');
-      if (!session) return fail('YouTube did not return an upload session.');
+      if (!session || !isGoogleUploadSession(session)) return fail('YouTube did not return a valid upload session. Nothing uploaded.');
       const done = await resumableSend(c, session, bytes, mime);
       if ('content' in done) return done;
       return ok({
@@ -551,7 +654,7 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
 
       const snippet = writableSnippet(v.snippet);
       const status = writableStatus(v.status);
-      const before = { title: snippet.title, description: snippet.description, tags: snippet.tags, category_id: snippet.categoryId, default_language: snippet.defaultLanguage ?? null, made_for_kids: status.selfDeclaredMadeForKids ?? null, contains_synthetic_media: status.containsSyntheticMedia ?? null };
+      const before = { title: snippet.title, description: snippet.description, tags: snippet.tags, category_id: snippet.categoryId, default_language: snippet.defaultLanguage ?? null, made_for_kids: status.selfDeclaredMadeForKids ?? v.status.madeForKids ?? null, contains_synthetic_media: status.containsSyntheticMedia ?? 'not readable via API' };
       const diff = Object.fromEntries(Object.entries(change).map(([k, val]) => [k, { from: (before as any)[k], to: val }]));
 
       if (typeof change.description === 'string') {
@@ -564,11 +667,11 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
         change.tags = [...(change.tags as string[]).filter((t) => !t.startsWith('unfaded-idem-')), ...idem];
       }
 
-      const token = await confirmationToken('metadata', v.id, v.etag, change);
+      const token = await confirmationToken(c.token, 'metadata', v.id, v.etag, change, c.deps.now());
       if (a.mode === 'preview')
         return ok({ preview: true, videoId: v.id, channel: own.channel.title, diff, confirmation_token: token, note: 'Show this diff to the user. Execute only after explicit approval, with identical fields.' });
-      if (a.confirmation_token !== token)
-        return fail('confirmation_token is missing, stale, or does not match these fields. Run preview again and get approval.');
+      const bad = await verifyConfirmation(a.confirmation_token, c.token, 'metadata', v.id, v.etag, change, c.deps.now());
+      if (bad) return fail(bad);
 
       if (change.title !== undefined) snippet.title = change.title;
       if (change.description !== undefined) snippet.description = change.description;
@@ -622,7 +725,7 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
       if (v.status.privacyStatus === 'public') return fail('This video is already public; it cannot be scheduled.');
       const publishAt = new Date(at).toISOString().replace('.000Z', 'Z');
       const change = { publishAt, local: a.publish_at_local, timezone: a.timezone };
-      const token = await confirmationToken('schedule', v.id, v.etag, change);
+      const token = await confirmationToken(c.token, 'schedule', v.id, v.etag, change, c.deps.now());
       const summary = {
         videoId: v.id,
         title: v.snippet.title,
@@ -632,7 +735,8 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
         mechanism: 'The video is set to PRIVATE with status.publishAt; YouTube switches it to PUBLIC at that time.',
       };
       if (a.mode === 'preview') return ok({ preview: true, ...summary, confirmation_token: token, note: 'Scheduling = approval to go public at that time. Execute only after the user explicitly approves this exact schedule.' });
-      if (a.confirmation_token !== token) return fail('confirmation_token is missing, stale, or does not match. Run preview again and get approval.');
+      const bad = await verifyConfirmation(a.confirmation_token, c.token, 'schedule', v.id, v.etag, change, c.deps.now());
+      if (bad) return fail(bad);
       const status = { ...writableStatus(v.status), privacyStatus: 'private', publishAt };
       const res = await c.deps.fetch(`${YT}/videos?part=status`, {
         method: 'PUT',
@@ -669,7 +773,7 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
       if (v.status.uploadStatus !== 'processed')
         return fail('The video has not finished processing; publish after unfaded_upload_status shows uploadStatus "processed".', { uploadStatus: v.status.uploadStatus });
       const change = { privacyStatus: 'public' };
-      const token = await confirmationToken('publish', v.id, v.etag, change);
+      const token = await confirmationToken(c.token, 'publish', v.id, v.etag, change, c.deps.now());
       const summary = {
         targetChannel: own.channel.title,
         targetChannelId: own.channel.id,
@@ -681,11 +785,12 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
         scheduledPublishAt: v.status.publishAt ?? null,
         targetVisibility: 'public',
         madeForKids: v.status.selfDeclaredMadeForKids ?? v.status.madeForKids ?? null,
-        containsSyntheticMedia: v.status.containsSyntheticMedia ?? null,
+        containsSyntheticMedia: v.status.containsSyntheticMedia ?? 'not readable via API (videos.list does not return it); the value set at upload is preserved',
         watchUrl: watchUrl(v.id),
       };
       if (a.mode === 'preview') return ok({ preview: true, ...summary, confirmation_token: token, note: 'Show every field above to the user. Execute only after explicit approval to publish this video publicly.' });
-      if (a.confirmation_token !== token) return fail('confirmation_token is missing, stale, or does not match. Run preview again and get approval.');
+      const bad = await verifyConfirmation(a.confirmation_token, c.token, 'publish', v.id, v.etag, change, c.deps.now());
+      if (bad) return fail(bad);
       const status = writableStatus(v.status);
       delete status.publishAt;
       status.privacyStatus = 'public';

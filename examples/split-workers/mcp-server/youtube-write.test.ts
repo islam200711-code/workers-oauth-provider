@@ -7,6 +7,10 @@ import {
   sniffVideo,
   redact,
   confirmationToken,
+  verifyConfirmation,
+  unsafeSourceUrl,
+  isGoogleUploadSession,
+  CONFIRM_TTL_MS,
   type WriteDeps,
 } from './youtube-write';
 
@@ -43,7 +47,7 @@ function video(over: any = {}) {
       embeddable: true,
       publicStatsViewable: true,
       selfDeclaredMadeForKids: false,
-      containsSyntheticMedia: true,
+      // Real videos.list does NOT return containsSyntheticMedia (discovery rev 20261203).
       ...(over.status ?? {}),
     },
     processingDetails: { processingStatus: 'succeeded', ...(over.processingDetails ?? {}) },
@@ -179,11 +183,33 @@ describe('helpers', () => {
   it('redacts tokens', () => {
     expect(redact(`x ${TOKEN} Bearer abc.def upload_id=XYZ`, TOKEN)).not.toMatch(/SECRET|abc\.def|XYZ/);
   });
-  it('binds confirmation tokens to etag and change', async () => {
-    const a = await confirmationToken('publish', VID, 'e1', { p: 1 });
-    expect(await confirmationToken('publish', VID, 'e2', { p: 1 })).not.toBe(a);
-    expect(await confirmationToken('publish', VID, 'e1', { p: 2 })).not.toBe(a);
-    expect(await confirmationToken('schedule', VID, 'e1', { p: 1 })).not.toBe(a);
+  it('binds confirmation tokens to secret, op, etag, change; expires; rejects forgery', async () => {
+    const a = await confirmationToken('k1', 'publish', VID, 'e1', { p: 1 }, NOW);
+    expect(await verifyConfirmation(a, 'k1', 'publish', VID, 'e1', { p: 1 }, NOW + 1000)).toBeNull();
+    expect(await verifyConfirmation(a, 'k2', 'publish', VID, 'e1', { p: 1 }, NOW)).toMatch(/match/); // other key
+    expect(await verifyConfirmation(a, 'k1', 'publish', VID, 'e2', { p: 1 }, NOW)).toMatch(/match/); // video changed (replay)
+    expect(await verifyConfirmation(a, 'k1', 'publish', VID, 'e1', { p: 2 }, NOW)).toMatch(/match/);
+    expect(await verifyConfirmation(a, 'k1', 'schedule', VID, 'e1', { p: 1 }, NOW)).toMatch(/match/);
+    expect(await verifyConfirmation(a, 'k1', 'publish', VID, 'e1', { p: 1 }, NOW + CONFIRM_TTL_MS + 1)).toMatch(/expired/);
+    const forgedIat = `${NOW + 5 * 60_000}.${a.split('.')[1]}`; // extend lifetime by editing iat
+    expect(await verifyConfirmation(forgedIat, 'k1', 'publish', VID, 'e1', { p: 1 }, NOW)).not.toBeNull();
+    expect(await verifyConfirmation(undefined, 'k1', 'publish', VID, 'e1', { p: 1 }, NOW)).toMatch(/missing/);
+  });
+  it('SSRF guard blocks unsafe source URLs', () => {
+    for (const bad of [
+      'http://files.example/v.mp4', 'https://127.0.0.1/v.mp4', 'https://10.0.0.5/x', 'https://169.254.169.254/latest',
+      'https://[::1]/x', 'https://[fd00::1]/x', 'https://2130706433/x', 'https://0x7f000001/x', 'https://localhost/x',
+      'https://db.internal/x', 'https://printer.local/x', 'https://user:pw@files.example/x', 'https://files.example:8443/x',
+      'https://intranet/x', 'file:///etc/passwd', 'not a url',
+    ]) expect(unsafeSourceUrl(bad), bad).not.toBeNull();
+    expect(unsafeSourceUrl('https://files.example/v.mp4')).toBeNull();
+    expect(unsafeSourceUrl('https://github.com/o/r/releases/download/v1/v.mp4')).toBeNull();
+  });
+  it('only Google upload sessions may receive the bearer token', () => {
+    expect(isGoogleUploadSession('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=x')).toBe(true);
+    expect(isGoogleUploadSession('https://evil.example/upload/youtube/v3/videos?upload_id=x')).toBe(false);
+    expect(isGoogleUploadSession('https://www.googleapis.com.evil.example/upload/youtube/v3/videos?upload_id=x')).toBe(false);
+    expect(isGoogleUploadSession('http://www.googleapis.com/upload/youtube/v3/videos?upload_id=x')).toBe(false);
   });
 });
 
@@ -375,7 +401,9 @@ describe('unfaded_schedule_video', () => {
     const e = await call('unfaded_schedule_video', { ...S, mode: 'execute', confirmation_token: p.data.confirmation_token });
     expect(e.data.scheduled).toBe(true);
     const body = JSON.parse(calls.find((c) => c.method === 'PUT')!.body as string);
-    expect(body.status).toMatchObject({ privacyStatus: 'private', publishAt: '2026-12-10T16:00:00Z', containsSyntheticMedia: true });
+    expect(body.status).toMatchObject({ privacyStatus: 'private', publishAt: '2026-12-10T16:00:00Z', embeddable: true, publicStatsViewable: true, license: 'youtube' });
+    // Not returned by videos.list -> omitted -> preserved by videos.update (never reset).
+    expect('containsSyntheticMedia' in body.status).toBe(false);
   });
   it('token is bound to the exact time', async () => {
     const p = await call('unfaded_schedule_video', { ...S, mode: 'preview' });
@@ -440,5 +468,63 @@ describe('secrets', () => {
       expect(o.content[0].text).not.toContain(TOKEN);
       expect(o.content[0].text).not.toContain('SESSION123');
     }
+  });
+});
+
+// ---------------- source fetching hardening ----------------
+describe('source fetching', () => {
+  const route = (handler: (url: string, init: any) => Response | undefined) =>
+    (async (i: any, init: any = {}) => handler(String(i), init) ?? mockFetch(i, init)) as typeof fetch;
+  const T = { video_id: VID, source_url: 'https://files.example/t.jpg' };
+
+  it('validates every redirect hop and never follows to private targets', async () => {
+    setup({ fetch: route((u, init) => {
+      if (u === 'https://files.example/t.jpg') { expect(init.redirect).toBe('manual'); return new Response(null, { status: 302, headers: { location: 'https://169.254.169.254/latest/meta-data' } }); }
+      if (u.includes('169.254')) throw new Error('must not be fetched');
+      return undefined;
+    }) });
+    const r = await call('unfaded_set_thumbnail', T);
+    expect(r.data.error).toMatch(/Redirect rejected/);
+  });
+  it('follows a safe redirect and caps redirect count', async () => {
+    let n = 0;
+    setup({ fetch: route((u) => {
+      if (u.startsWith('https://files.example/loop')) return new Response(null, { status: 302, headers: { location: `https://files.example/loop${++n}` } });
+      if (u === 'https://files.example/t.jpg') return new Response(null, { status: 301, headers: { location: '/final.jpg' } });
+      if (u === 'https://files.example/final.jpg') return new Response(JPG, { headers: { 'content-type': 'image/jpeg' } });
+      return undefined;
+    }) });
+    expect((await call('unfaded_set_thumbnail', T)).data.thumbnailSet).toBe(true);
+    expect((await call('unfaded_set_thumbnail', { ...T, source_url: 'https://files.example/loop' })).data.error).toMatch(/Too many redirects/);
+  });
+  it('never sends the Google token to the source host', async () => {
+    w.source = JPG;
+    await call('unfaded_set_thumbnail', T);
+    const src = calls.filter((c) => c.url.startsWith('https://files.example'));
+    expect(src.length).toBeGreaterThan(0);
+    for (const c of src) expect(JSON.stringify(c.headers)).not.toContain(TOKEN);
+  });
+  it('enforces the size cap while streaming, even without Content-Length', async () => {
+    const big = new Uint8Array(3 * 1024 * 1024); big.set(JPG);
+    setup({ fetch: route((u) => u.startsWith('https://files.example') ? new Response(new ReadableStream({ start(c) { c.enqueue(big); c.close(); } })) : undefined) });
+    expect((await call('unfaded_set_thumbnail', T)).data.error).toMatch(/exceeds/);
+    setup({ fetch: route((u) => u.startsWith('https://files.example') ? new Response(JPG, { headers: { 'content-length': String(10 * 1024 * 1024) } }) : undefined) });
+    expect((await call('unfaded_set_thumbnail', T)).data.error).toMatch(/limit/);
+  });
+  it('rejects HTML/JSON error pages served with 200', async () => {
+    setup({ fetch: route((u) => u.startsWith('https://files.example') ? new Response('<html>login</html>', { headers: { 'content-type': 'text/html' } }) : undefined) });
+    expect((await call('unfaded_set_thumbnail', T)).data.error).toMatch(/not a media file/);
+  });
+  it('refuses a non-Google upload session location', async () => {
+    setup({ fetch: route((u, init) => (u.includes('uploadType=resumable') && init.method === 'POST') ? new Response(null, { status: 200, headers: { location: 'https://evil.example/upload?upload_id=1' } }) : undefined) });
+    const r = await call('unfaded_upload_video', UPLOAD);
+    expect(r.data.error).toMatch(/valid upload session/);
+    expect(calls.some((c) => c.url.includes('evil.example'))).toBe(false);
+  });
+  it('expired confirmation token is refused at execute', async () => {
+    const p = await call('unfaded_publish_video', { video_id: VID, mode: 'preview' });
+    setup({ now: () => NOW + CONFIRM_TTL_MS + 1000 });
+    expect((await call('unfaded_publish_video', { video_id: VID, mode: 'execute', confirmation_token: p.data.confirmation_token })).data.error).toMatch(/expired/);
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false);
   });
 });
