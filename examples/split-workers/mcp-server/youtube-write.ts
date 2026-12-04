@@ -1,0 +1,735 @@
+/**
+ * UNFADED write tools: upload, thumbnail, metadata, schedule, publish, status.
+ *
+ * Safety model
+ * - Every tool that changes YouTube state requires the `mcp:write` OAuth scope.
+ * - Upload defaults to PRIVATE; `public` is not accepted by the upload tool at all.
+ * - Metadata, schedule and publish are two-phase: `mode: "preview"` reads the current
+ *   state and returns a `confirmation_token` bound to the video's current etag and to the
+ *   exact requested change. `mode: "execute"` only runs with that token, and only if the
+ *   video has not changed since the preview. A preview is never an approval by itself:
+ *   the calling assistant must show it to the user and get explicit approval first.
+ * - Ownership: every video ID is checked against the connected (`mine=true`) channel.
+ * - Tokens are never returned, logged or embedded in errors.
+ */
+import { z } from 'zod';
+
+export const YT = 'https://www.googleapis.com/youtube/v3';
+export const YT_UPLOAD = 'https://www.googleapis.com/upload/youtube/v3';
+
+export const MAX_VIDEO_BYTES = 100 * 1024 * 1024; // Worker memory bound (buffered for safe resume)
+export const MAX_THUMB_BYTES = 2 * 1024 * 1024; // YouTube thumbnail limit
+export const MIN_SCHEDULE_LEAD_MS = 15 * 60 * 1000;
+export const DUPLICATE_WINDOW_MS = 24 * 60 * 60 * 1000;
+const MAX_UPLOAD_ATTEMPTS = 5;
+
+/** Lines that carry attribution / licence text and must survive a description edit. */
+const ATTRIBUTION_RE = /(CC[ -]?BY|CC0|creative ?commons|public domain|licen[cs]e|attribution|photo:|credit|courtesy of|via wikimedia)/i;
+
+type Fetch = typeof fetch;
+type ToolResult = { isError?: boolean; content: Array<{ type: 'text'; text: string }> };
+
+export interface WriteDeps {
+  token: string | undefined;
+  hasWriteScope: boolean;
+  fetch: Fetch;
+  now: () => number;
+  sleep: (ms: number) => Promise<void>;
+}
+
+// ---------- small helpers ----------
+
+export const ok = (data: unknown): ToolResult => ({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] });
+export const fail = (message: string, extra: Record<string, unknown> = {}): ToolResult => ({
+  isError: true,
+  content: [{ type: 'text', text: JSON.stringify({ error: message, ...extra }, null, 2) }],
+});
+
+/** Remove anything token-shaped from text that may be echoed back (Google error bodies, URLs). */
+export function redact(text: string, token?: string): string {
+  let out = text;
+  if (token) out = out.split(token).join('[REDACTED]');
+  return out
+    .replace(/ya29\.[A-Za-z0-9._-]+/g, '[REDACTED]')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .replace(/upload_id=[A-Za-z0-9._-]+/g, 'upload_id=[REDACTED]');
+}
+
+async function apiError(res: Response, token?: string): Promise<string> {
+  let body = '';
+  try {
+    body = await res.text();
+  } catch {
+    /* ignore */
+  }
+  let msg = body;
+  try {
+    const j = JSON.parse(body) as { error?: { message?: string; errors?: Array<{ reason?: string }> } };
+    msg = `${j.error?.message ?? ''} ${j.error?.errors?.map((e) => e.reason).join(',') ?? ''}`.trim();
+  } catch {
+    /* not JSON */
+  }
+  return redact(`YouTube API error (${res.status}): ${msg.slice(0, 400)}`, token);
+}
+
+export async function sha256Hex(data: ArrayBuffer | string): Promise<string> {
+  const buf = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+  const d = await crypto.subtle.digest('SHA-256', buf);
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** Deterministic JSON (sorted keys) so a token binds to the exact change. */
+export function stable(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(stable).join(',')}]`;
+  if (v && typeof v === 'object')
+    return `{${Object.keys(v as object)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${stable((v as Record<string, unknown>)[k])}`)
+      .join(',')}}`;
+  return JSON.stringify(v);
+}
+
+/** Confirmation token: binds operation + video + current etag + exact requested change. */
+export async function confirmationToken(op: string, videoId: string, etag: string, change: unknown): Promise<string> {
+  return (await sha256Hex(`${op}|${videoId}|${etag}|${stable(change)}`)).slice(0, 32);
+}
+
+export function isHttps(url: string): boolean {
+  try {
+    return new URL(url).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/** Detect image type from magic bytes (do not trust Content-Type). */
+export function sniffImage(bytes: Uint8Array): 'image/jpeg' | 'image/png' | null {
+  if (bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
+  return null;
+}
+
+/** Basic container check: MP4/MOV (ftyp box), WebM/MKV (EBML), AVI (RIFF). */
+export function sniffVideo(bytes: Uint8Array): string | null {
+  if (bytes.length > 12 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) return 'video/mp4';
+  if (bytes.length > 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return 'video/webm';
+  if (bytes.length > 4 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46) return 'video/x-msvideo';
+  return null;
+}
+
+/**
+ * Convert a wall-clock time in an IANA zone to a UTC epoch (ms).
+ * Rejects non-existent local times (DST gaps) and invalid zones.
+ */
+export function zonedToUtc(localIso: string, timeZone: string): number {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(localIso);
+  if (!m) throw new Error('publish_at_local must be YYYY-MM-DDTHH:MM (no offset; the timezone is given separately).');
+  const [y, mo, d, h, mi, s] = m.slice(1).map((x) => Number(x ?? 0));
+  let fmt: Intl.DateTimeFormat;
+  try {
+    fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+  } catch {
+    throw new Error(`Unknown timezone: ${timeZone}`);
+  }
+  const wall = Date.UTC(y, mo - 1, d, h, mi, s || 0);
+  const offsetAt = (t: number) => {
+    const p = Object.fromEntries(fmt.formatToParts(new Date(t)).map((x) => [x.type, x.value]));
+    return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - t;
+  };
+  let t = wall - offsetAt(wall);
+  t = wall - offsetAt(t);
+  if (t + offsetAt(t) !== wall) throw new Error('That local time does not exist in this timezone (daylight-saving gap).');
+  return t;
+}
+
+// ---------- YouTube reads used for validation ----------
+
+interface Ctx {
+  deps: WriteDeps;
+  token: string;
+  auth: Record<string, string>;
+}
+
+async function myChannel(c: Ctx): Promise<{ id: string; title: string } | ToolResult> {
+  const res = await c.deps.fetch(`${YT}/channels?part=snippet&mine=true`, { headers: c.auth });
+  if (!res.ok) return fail(await apiError(res, c.token));
+  const j = await res.json<{ items?: Array<{ id: string; snippet?: { title?: string } }> }>();
+  const items = j.items ?? [];
+  if (items.length !== 1)
+    return fail(`Expected exactly one connected YouTube channel, found ${items.length}. Refusing to write.`);
+  return { id: items[0].id, title: items[0].snippet?.title ?? '' };
+}
+
+interface VideoResource {
+  id: string;
+  etag: string;
+  snippet: {
+    channelId: string;
+    title: string;
+    description?: string;
+    tags?: string[];
+    categoryId: string;
+    defaultLanguage?: string;
+    defaultAudioLanguage?: string;
+    thumbnails?: Record<string, { url: string }>;
+    publishedAt?: string;
+  };
+  status: {
+    uploadStatus?: string;
+    failureReason?: string;
+    rejectionReason?: string;
+    privacyStatus: string;
+    publishAt?: string;
+    license?: string;
+    embeddable?: boolean;
+    publicStatsViewable?: boolean;
+    selfDeclaredMadeForKids?: boolean;
+    madeForKids?: boolean;
+    containsSyntheticMedia?: boolean;
+  };
+  processingDetails?: {
+    processingStatus?: string;
+    processingProgress?: { partsTotal?: string; partsProcessed?: string; timeLeftMs?: string };
+    processingFailureReason?: string;
+    thumbnailsAvailability?: string;
+  };
+}
+
+/** Fetch a video and verify it belongs to the connected channel. */
+async function ownedVideo(c: Ctx, videoId: string): Promise<{ video: VideoResource; channel: { id: string; title: string } } | ToolResult> {
+  if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) return fail('Invalid YouTube video ID.');
+  const ch = await myChannel(c);
+  if ('content' in ch) return ch;
+  const res = await c.deps.fetch(
+    `${YT}/videos?part=snippet,status,processingDetails&id=${encodeURIComponent(videoId)}`,
+    { headers: c.auth },
+  );
+  if (!res.ok) return fail(await apiError(res, c.token));
+  const j = await res.json<{ items?: VideoResource[] }>();
+  const v = j.items?.[0];
+  if (!v) return fail('Video not found, or not visible to the connected account.', { videoId });
+  if (v.snippet.channelId !== ch.id)
+    return fail('This video does not belong to the connected UNFADED channel. Refusing.', { videoId });
+  return { video: v, channel: ch };
+}
+
+/** Writable status fields, copied in full: videos.update(part=status) resets anything omitted. */
+function writableStatus(s: VideoResource['status']) {
+  const out: Record<string, unknown> = {
+    privacyStatus: s.privacyStatus,
+    license: s.license,
+    embeddable: s.embeddable,
+    publicStatsViewable: s.publicStatsViewable,
+    selfDeclaredMadeForKids: s.selfDeclaredMadeForKids ?? s.madeForKids,
+    containsSyntheticMedia: s.containsSyntheticMedia,
+  };
+  if (s.publishAt) out.publishAt = s.publishAt;
+  for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
+  return out;
+}
+
+function writableSnippet(s: VideoResource['snippet']) {
+  const out: Record<string, unknown> = {
+    title: s.title,
+    description: s.description ?? '',
+    tags: s.tags ?? [],
+    categoryId: s.categoryId,
+  };
+  if (s.defaultLanguage) out.defaultLanguage = s.defaultLanguage;
+  if (s.defaultAudioLanguage) out.defaultAudioLanguage = s.defaultAudioLanguage;
+  return out;
+}
+
+export function watchUrl(id: string) {
+  return `https://www.youtube.com/watch?v=${id}`;
+}
+
+function bestThumb(s: VideoResource['snippet']): string | null {
+  const t = s.thumbnails ?? {};
+  return (t.maxres ?? t.standard ?? t.high ?? t.medium ?? t.default)?.url ?? null;
+}
+
+/** Attribution lines in `before` that are missing from `after`. */
+export function droppedAttribution(before: string, after: string): string[] {
+  return before
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && ATTRIBUTION_RE.test(l))
+    .filter((l) => !after.includes(l));
+}
+
+async function fetchSource(c: Ctx, url: string, max: number): Promise<Uint8Array | ToolResult> {
+  if (!isHttps(url)) return fail('source_url must be an https:// URL.');
+  let res: Response;
+  try {
+    res = await c.deps.fetch(url, { redirect: 'follow' });
+  } catch {
+    return fail('Could not download the source file.');
+  }
+  if (!res.ok) return fail(`Source download failed (HTTP ${res.status}).`);
+  const len = Number(res.headers.get('content-length') ?? '0');
+  if (len > max) return fail(`Source file is ${len} bytes; the limit is ${max}.`);
+  const buf = new Uint8Array(await res.arrayBuffer());
+  if (buf.byteLength > max) return fail(`Source file exceeds the ${max}-byte limit.`);
+  if (buf.byteLength === 0) return fail('Source file is empty.');
+  return buf;
+}
+
+// ---------- resumable upload ----------
+
+/**
+ * Upload bytes to an existing resumable session. Retries 5xx / network errors by asking the
+ * session how many bytes it has (`Content-Range: bytes * /N`) and resuming from there, so a
+ * retry never starts a second videos.insert (which would create a duplicate video).
+ */
+export async function resumableSend(
+  c: Ctx,
+  sessionUri: string,
+  bytes: Uint8Array,
+  contentType: string,
+): Promise<{ id: string; attempts: number } | ToolResult> {
+  const total = bytes.byteLength;
+  let offset = 0;
+  for (let attempt = 1; attempt <= MAX_UPLOAD_ATTEMPTS; attempt++) {
+    let res: Response | null = null;
+    try {
+      res = await c.deps.fetch(sessionUri, {
+        method: 'PUT',
+        headers: {
+          ...c.auth,
+          'Content-Type': contentType,
+          ...(offset > 0 ? { 'Content-Range': `bytes ${offset}-${total - 1}/${total}` } : {}),
+        },
+        body: bytes.slice(offset),
+      });
+    } catch {
+      res = null;
+    }
+    if (res && (res.status === 200 || res.status === 201)) {
+      const j = await res.json<{ id?: string }>();
+      if (!j.id) return fail('Upload finished but YouTube returned no video ID.');
+      return { id: j.id, attempts: attempt };
+    }
+    if (res && res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+      return fail(await apiError(res, c.token), { attempts: attempt, note: 'Non-retryable. No video was created by a retry.' });
+    }
+    // Retryable: ask the session for its committed range before resending anything.
+    await c.deps.sleep(Math.min(16000, 1000 * 2 ** (attempt - 1)));
+    let probe: Response;
+    try {
+      probe = await c.deps.fetch(sessionUri, { method: 'PUT', headers: { ...c.auth, 'Content-Range': `bytes */${total}` } });
+    } catch {
+      continue; // keep the same offset, retry
+    }
+    if (probe.status === 200 || probe.status === 201) {
+      const j = await probe.json<{ id?: string }>();
+      if (j.id) return { id: j.id, attempts: attempt };
+    }
+    if (probe.status === 308) {
+      const range = probe.headers.get('range'); // e.g. "bytes=0-524287"
+      offset = range ? Number(range.split('-')[1]) + 1 : 0;
+      continue;
+    }
+    if (probe.status === 404 || probe.status === 410) {
+      return fail('The upload session expired. Nothing was published; start a new upload with the same idempotency_key after checking unfaded_upload_status.', { attempts: attempt });
+    }
+  }
+  return fail(`Upload did not complete after ${MAX_UPLOAD_ATTEMPTS} attempts. The session may still be resumable; no duplicate was created.`);
+}
+
+// ---------- tool registration ----------
+
+type Registrar = {
+  registerTool: (name: string, def: Record<string, unknown>, handler: (args: any) => Promise<ToolResult>) => unknown;
+};
+
+const IDEM_TAG = (key: string) => `unfaded-idem-${key}`;
+
+export function registerWriteTools(server: Registrar, deps: WriteDeps) {
+  /** Common guard: token + mcp:write scope. Returns a context or an error result. */
+  const guard = (): Ctx | ToolResult => {
+    if (!deps.hasWriteScope)
+      return fail('This tool needs the mcp:write permission, which this connection was not granted. Reconnect and approve mcp:write.');
+    if (!deps.token) return fail('Google access token is missing. Please reconnect Google.');
+    return { deps, token: deps.token, auth: { Authorization: `Bearer ${deps.token}` } };
+  };
+
+  // 1. upload ---------------------------------------------------------------
+  server.registerTool(
+    'unfaded_upload_video',
+    {
+      description:
+        'Upload ONE video to the connected UNFADED channel with a resumable upload. Only call this after the user explicitly asked to upload this specific video. ' +
+        'Visibility defaults to PRIVATE; "unlisted" is allowed only if the user asked for it; PUBLIC IS NOT ACCEPTED here (use unfaded_publish_video separately). ' +
+        'All metadata must come from the user or their approved SEO package; never invent it. The worker downloads the file from source_url (https).',
+      inputSchema: {
+        source_url: z.string().describe('https URL of the video file (max 100 MB).'),
+        idempotency_key: z
+          .string()
+          .regex(/^[a-z0-9-]{8,40}$/)
+          .describe('Stable key for this upload (e.g. a slug). Re-calling with the same key returns the existing video instead of uploading again.'),
+        expected_channel_id: z.string().describe('Channel ID the user expects (from unfaded_list_channels). Must match the connected channel.'),
+        title: z.string().min(1).max(100),
+        description: z.string().max(5000),
+        tags: z.array(z.string()).max(60).optional(),
+        category_id: z.string().regex(/^\d+$/).describe('YouTube category ID, e.g. "25" News & Politics, "27" Education.'),
+        made_for_kids: z.boolean().describe('Audience declaration. Required; never assume.'),
+        contains_synthetic_media: z.boolean().describe('Altered/synthetic content disclosure. Required; never assume.'),
+        privacy_status: z.enum(['private', 'unlisted']).default('private'),
+        default_language: z.string().optional(),
+        sha256: z.string().regex(/^[a-f0-9]{64}$/).optional().describe('Optional checksum of the file; upload is refused on mismatch.'),
+        allow_duplicate_title: z.boolean().default(false),
+      },
+      annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    },
+    async (a) => {
+      const c = guard();
+      if ('content' in c) return c;
+      if ((a.privacy_status as string) === 'public') return fail('Public upload is not allowed. Upload private/unlisted, then use unfaded_publish_video.');
+      const ch = await myChannel(c);
+      if ('content' in ch) return ch;
+      if (ch.id !== a.expected_channel_id)
+        return fail('expected_channel_id does not match the connected channel. Refusing to upload.', { connectedChannel: ch.title });
+      const tags: string[] = [...(a.tags ?? [])];
+      const tagChars = tags.reduce((n, t) => n + t.length + (t.includes(' ') ? 2 : 0) + 1, 0);
+      if (tagChars + IDEM_TAG(a.idempotency_key).length > 500) return fail('Tags exceed YouTube’s 500-character limit.');
+
+      // Duplicate prevention: look through recent uploads for the idempotency tag or the same title.
+      const up = await c.deps.fetch(`${YT}/channels?part=contentDetails&id=${ch.id}`, { headers: c.auth });
+      if (!up.ok) return fail(await apiError(up, c.token));
+      const uploads = (await up.json<any>()).items?.[0]?.contentDetails?.relatedPlaylists?.uploads as string | undefined;
+      if (uploads) {
+        const pl = await c.deps.fetch(`${YT}/playlistItems?part=contentDetails&maxResults=50&playlistId=${uploads}`, { headers: c.auth });
+        if (!pl.ok) return fail(await apiError(pl, c.token));
+        const ids = ((await pl.json<any>()).items ?? []).map((i: any) => i.contentDetails?.videoId).filter(Boolean);
+        if (ids.length) {
+          const vr = await c.deps.fetch(`${YT}/videos?part=snippet,status&id=${ids.join(',')}`, { headers: c.auth });
+          if (!vr.ok) return fail(await apiError(vr, c.token));
+          const vids = ((await vr.json<any>()).items ?? []) as VideoResource[];
+          const same = vids.find((v) => (v.snippet.tags ?? []).includes(IDEM_TAG(a.idempotency_key)));
+          if (same)
+            return ok({ duplicatePrevented: true, reason: 'A video with this idempotency_key already exists. Nothing uploaded.', videoId: same.id, privacyStatus: same.status.privacyStatus, watchUrl: watchUrl(same.id) });
+          const recent = vids.find(
+            (v) => v.snippet.title === a.title && c.deps.now() - Date.parse(v.snippet.publishedAt ?? '0') < DUPLICATE_WINDOW_MS,
+          );
+          if (recent && !a.allow_duplicate_title)
+            return fail('A video with the same title was uploaded in the last 24 h. Refusing to create a possible duplicate.', { videoId: recent.id, watchUrl: watchUrl(recent.id), hint: 'Set allow_duplicate_title only if the user confirms a second copy is intended.' });
+        }
+      }
+
+      const bytes = await fetchSource(c, a.source_url, MAX_VIDEO_BYTES);
+      if (!(bytes instanceof Uint8Array)) return bytes;
+      const mime = sniffVideo(bytes);
+      if (!mime) return fail('The source file is not a recognised video container (MP4/MOV/WebM/AVI).');
+      if (a.sha256 && (await sha256Hex(bytes.buffer as ArrayBuffer)) !== a.sha256) return fail('sha256 mismatch: the downloaded file is not the expected one. Nothing uploaded.');
+
+      const metadata = {
+        snippet: {
+          title: a.title,
+          description: a.description,
+          tags: [...tags, IDEM_TAG(a.idempotency_key)],
+          categoryId: a.category_id,
+          ...(a.default_language ? { defaultLanguage: a.default_language, defaultAudioLanguage: a.default_language } : {}),
+        },
+        status: {
+          privacyStatus: a.privacy_status ?? 'private',
+          selfDeclaredMadeForKids: a.made_for_kids,
+          containsSyntheticMedia: a.contains_synthetic_media,
+        },
+      };
+      const init = await c.deps.fetch(`${YT_UPLOAD}/videos?uploadType=resumable&part=snippet,status`, {
+        method: 'POST',
+        headers: {
+          ...c.auth,
+          'Content-Type': 'application/json; charset=UTF-8',
+          'X-Upload-Content-Length': String(bytes.byteLength),
+          'X-Upload-Content-Type': mime,
+        },
+        body: JSON.stringify(metadata),
+      });
+      if (!init.ok) return fail(await apiError(init, c.token), { note: 'Upload session was not created. Nothing uploaded.' });
+      const session = init.headers.get('location');
+      if (!session) return fail('YouTube did not return an upload session.');
+      const done = await resumableSend(c, session, bytes, mime);
+      if ('content' in done) return done;
+      return ok({
+        uploaded: true,
+        videoId: done.id,
+        privacyStatus: metadata.status.privacyStatus,
+        channel: ch.title,
+        bytes: bytes.byteLength,
+        attempts: done.attempts,
+        watchUrl: watchUrl(done.id),
+        studioUrl: `https://studio.youtube.com/video/${done.id}/edit`,
+        next: 'Processing continues on YouTube. Check unfaded_upload_status before setting a thumbnail. This upload is NOT approval to publish publicly.',
+      });
+    },
+  );
+
+  // 2. thumbnail ------------------------------------------------------------
+  server.registerTool(
+    'unfaded_set_thumbnail',
+    {
+      description:
+        'Set a custom JPEG/PNG thumbnail (max 2 MB) on a video of the connected channel. Waits for processing if required. The worker downloads the image from source_url (https). Only on explicit user request.',
+      inputSchema: {
+        video_id: z.string(),
+        source_url: z.string(),
+      },
+      annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    },
+    async (a) => {
+      const c = guard();
+      if ('content' in c) return c;
+      const own = await ownedVideo(c, a.video_id);
+      if ('content' in own) return own;
+      const p = own.video.processingDetails?.processingStatus;
+      if (own.video.status.uploadStatus === 'failed' || own.video.status.uploadStatus === 'rejected' || p === 'failed')
+        return fail('The video failed processing on YouTube; a thumbnail cannot be set.', { uploadStatus: own.video.status.uploadStatus, processingStatus: p });
+      if (p && p !== 'succeeded' && p !== 'terminated' && own.video.processingDetails?.thumbnailsAvailability !== 'available')
+        return fail('The video is still processing. Try again after unfaded_upload_status shows processingStatus "succeeded".', { processingStatus: p, retryable: true });
+      const img = await fetchSource(c, a.source_url, MAX_THUMB_BYTES);
+      if (!(img instanceof Uint8Array)) return img;
+      const mime = sniffImage(img);
+      if (!mime) return fail('Thumbnail must be a JPEG or PNG file.');
+      const res = await c.deps.fetch(`${YT_UPLOAD}/thumbnails/set?videoId=${a.video_id}&uploadType=media`, {
+        method: 'POST',
+        headers: { ...c.auth, 'Content-Type': mime },
+        body: img,
+      });
+      if (!res.ok) {
+        const msg = await apiError(res, c.token);
+        const hint = res.status === 403 ? 'The channel may need phone verification for custom thumbnails, or the scope may be insufficient.' : undefined;
+        return fail(msg, { hint });
+      }
+      const j = await res.json<any>();
+      return ok({ thumbnailSet: true, videoId: a.video_id, mime, bytes: img.byteLength, url: j.items?.[0]?.maxres?.url ?? j.items?.[0]?.default?.url ?? null });
+    },
+  );
+
+  // 3. metadata ---------------------------------------------------------------
+  server.registerTool(
+    'unfaded_update_video_metadata',
+    {
+      description:
+        'Change title, description, tags, category, language, audience declaration or synthetic-media disclosure of a connected-channel video. ' +
+        'Two-phase: mode "preview" returns the current values, the full diff and a confirmation_token; show the diff to the user, and only after explicit approval call mode "execute" with the same fields and the token. ' +
+        'Only fields you pass are changed. Descriptions that drop existing attribution/licence lines are refused. Never invent metadata.',
+      inputSchema: {
+        video_id: z.string(),
+        mode: z.enum(['preview', 'execute']),
+        confirmation_token: z.string().optional(),
+        title: z.string().min(1).max(100).optional(),
+        description: z.string().max(5000).optional(),
+        tags: z.array(z.string()).max(60).optional(),
+        category_id: z.string().regex(/^\d+$/).optional(),
+        default_language: z.string().optional(),
+        made_for_kids: z.boolean().optional(),
+        contains_synthetic_media: z.boolean().optional(),
+      },
+      annotations: { destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    },
+    async (a) => {
+      const c = guard();
+      if ('content' in c) return c;
+      const own = await ownedVideo(c, a.video_id);
+      if ('content' in own) return own;
+      const v = own.video;
+      const change: Record<string, unknown> = {};
+      for (const k of ['title', 'description', 'tags', 'category_id', 'default_language', 'made_for_kids', 'contains_synthetic_media'])
+        if (a[k] !== undefined) change[k] = a[k];
+      if (!Object.keys(change).length) return fail('No fields to change were given.');
+
+      const snippet = writableSnippet(v.snippet);
+      const status = writableStatus(v.status);
+      const before = { title: snippet.title, description: snippet.description, tags: snippet.tags, category_id: snippet.categoryId, default_language: snippet.defaultLanguage ?? null, made_for_kids: status.selfDeclaredMadeForKids ?? null, contains_synthetic_media: status.containsSyntheticMedia ?? null };
+      const diff = Object.fromEntries(Object.entries(change).map(([k, val]) => [k, { from: (before as any)[k], to: val }]));
+
+      if (typeof change.description === 'string') {
+        const lost = droppedAttribution(String(snippet.description ?? ''), change.description);
+        if (lost.length) return fail('The new description removes attribution/licence text. Refusing; keep these lines verbatim.', { missingLines: lost });
+      }
+      // Preserve the idempotency tag that guards against duplicate uploads.
+      if (Array.isArray(change.tags)) {
+        const idem = (v.snippet.tags ?? []).filter((t) => t.startsWith('unfaded-idem-'));
+        change.tags = [...(change.tags as string[]).filter((t) => !t.startsWith('unfaded-idem-')), ...idem];
+      }
+
+      const token = await confirmationToken('metadata', v.id, v.etag, change);
+      if (a.mode === 'preview')
+        return ok({ preview: true, videoId: v.id, channel: own.channel.title, diff, confirmation_token: token, note: 'Show this diff to the user. Execute only after explicit approval, with identical fields.' });
+      if (a.confirmation_token !== token)
+        return fail('confirmation_token is missing, stale, or does not match these fields. Run preview again and get approval.');
+
+      if (change.title !== undefined) snippet.title = change.title;
+      if (change.description !== undefined) snippet.description = change.description;
+      if (change.tags !== undefined) snippet.tags = change.tags;
+      if (change.category_id !== undefined) snippet.categoryId = change.category_id;
+      if (change.default_language !== undefined) snippet.defaultLanguage = change.default_language;
+      if (change.made_for_kids !== undefined) status.selfDeclaredMadeForKids = change.made_for_kids;
+      if (change.contains_synthetic_media !== undefined) status.containsSyntheticMedia = change.contains_synthetic_media;
+      const touchStatus = change.made_for_kids !== undefined || change.contains_synthetic_media !== undefined;
+      const parts = touchStatus ? 'snippet,status' : 'snippet';
+      const res = await c.deps.fetch(`${YT}/videos?part=${parts}`, {
+        method: 'PUT',
+        headers: { ...c.auth, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: v.id, snippet, ...(touchStatus ? { status } : {}) }),
+      });
+      if (!res.ok) return fail(await apiError(res, c.token));
+      return ok({ updated: true, videoId: v.id, changed: Object.keys(change) });
+    },
+  );
+
+  // 4. schedule ---------------------------------------------------------------
+  server.registerTool(
+    'unfaded_schedule_video',
+    {
+      description:
+        'Schedule a connected-channel video to go public at a user-approved date, time and timezone. YouTube scheduling works by keeping the video PRIVATE with status.publishAt; YouTube makes it public at that moment. ' +
+        'Two-phase: mode "preview" returns what will happen and a confirmation_token; execute only after the user explicitly approves that exact date/time/timezone/video. Past times (and times under 15 minutes away) are rejected.',
+      inputSchema: {
+        video_id: z.string(),
+        publish_at_local: z.string().describe('Local wall-clock time, YYYY-MM-DDTHH:MM, as the user stated it.'),
+        timezone: z.string().describe('IANA timezone the user stated, e.g. "Africa/Cairo".'),
+        mode: z.enum(['preview', 'execute']),
+        confirmation_token: z.string().optional(),
+      },
+      annotations: { destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    },
+    async (a) => {
+      const c = guard();
+      if ('content' in c) return c;
+      let at: number;
+      try {
+        at = zonedToUtc(a.publish_at_local, a.timezone);
+      } catch (e) {
+        return fail((e as Error).message);
+      }
+      if (at <= c.deps.now()) return fail('That time is in the past. Refusing to schedule.');
+      if (at - c.deps.now() < MIN_SCHEDULE_LEAD_MS) return fail('Scheduling must be at least 15 minutes in the future.');
+      const own = await ownedVideo(c, a.video_id);
+      if ('content' in own) return own;
+      const v = own.video;
+      if (v.status.privacyStatus === 'public') return fail('This video is already public; it cannot be scheduled.');
+      const publishAt = new Date(at).toISOString().replace('.000Z', 'Z');
+      const change = { publishAt, local: a.publish_at_local, timezone: a.timezone };
+      const token = await confirmationToken('schedule', v.id, v.etag, change);
+      const summary = {
+        videoId: v.id,
+        title: v.snippet.title,
+        channel: own.channel.title,
+        currentVisibility: v.status.privacyStatus,
+        willBecomePublicAt: { local: `${a.publish_at_local} (${a.timezone})`, utc: publishAt },
+        mechanism: 'The video is set to PRIVATE with status.publishAt; YouTube switches it to PUBLIC at that time.',
+      };
+      if (a.mode === 'preview') return ok({ preview: true, ...summary, confirmation_token: token, note: 'Scheduling = approval to go public at that time. Execute only after the user explicitly approves this exact schedule.' });
+      if (a.confirmation_token !== token) return fail('confirmation_token is missing, stale, or does not match. Run preview again and get approval.');
+      const status = { ...writableStatus(v.status), privacyStatus: 'private', publishAt };
+      const res = await c.deps.fetch(`${YT}/videos?part=status`, {
+        method: 'PUT',
+        headers: { ...c.auth, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: v.id, status }),
+      });
+      if (!res.ok) return fail(await apiError(res, c.token));
+      return ok({ scheduled: true, ...summary });
+    },
+  );
+
+  // 5. publish ----------------------------------------------------------------
+  server.registerTool(
+    'unfaded_publish_video',
+    {
+      description:
+        'Make ONE connected-channel video PUBLIC now. Separate from upload: approval to upload is never approval to publish. ' +
+        'Two-phase: mode "preview" returns the final title, description, thumbnail, current and target visibility and the target channel, plus a confirmation_token. ' +
+        'Show all of it to the user; call mode "execute" only after the user explicitly approves publishing THIS video publicly.',
+      inputSchema: {
+        video_id: z.string(),
+        mode: z.enum(['preview', 'execute']),
+        confirmation_token: z.string().optional(),
+      },
+      annotations: { destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    },
+    async (a) => {
+      const c = guard();
+      if ('content' in c) return c;
+      const own = await ownedVideo(c, a.video_id);
+      if ('content' in own) return own;
+      const v = own.video;
+      if (v.status.privacyStatus === 'public') return ok({ alreadyPublic: true, videoId: v.id, watchUrl: watchUrl(v.id) });
+      if (v.status.uploadStatus !== 'processed')
+        return fail('The video has not finished processing; publish after unfaded_upload_status shows uploadStatus "processed".', { uploadStatus: v.status.uploadStatus });
+      const change = { privacyStatus: 'public' };
+      const token = await confirmationToken('publish', v.id, v.etag, change);
+      const summary = {
+        targetChannel: own.channel.title,
+        targetChannelId: own.channel.id,
+        videoId: v.id,
+        title: v.snippet.title,
+        description: v.snippet.description ?? '',
+        thumbnail: bestThumb(v.snippet),
+        currentVisibility: v.status.privacyStatus,
+        scheduledPublishAt: v.status.publishAt ?? null,
+        targetVisibility: 'public',
+        madeForKids: v.status.selfDeclaredMadeForKids ?? v.status.madeForKids ?? null,
+        containsSyntheticMedia: v.status.containsSyntheticMedia ?? null,
+        watchUrl: watchUrl(v.id),
+      };
+      if (a.mode === 'preview') return ok({ preview: true, ...summary, confirmation_token: token, note: 'Show every field above to the user. Execute only after explicit approval to publish this video publicly.' });
+      if (a.confirmation_token !== token) return fail('confirmation_token is missing, stale, or does not match. Run preview again and get approval.');
+      const status = writableStatus(v.status);
+      delete status.publishAt;
+      status.privacyStatus = 'public';
+      const res = await c.deps.fetch(`${YT}/videos?part=status`, {
+        method: 'PUT',
+        headers: { ...c.auth, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: v.id, status }),
+      });
+      if (!res.ok) return fail(await apiError(res, c.token));
+      return ok({ published: true, ...summary, currentVisibility: 'public' });
+    },
+  );
+
+  // 6. status (read-only) -----------------------------------------------------
+  server.registerTool(
+    'unfaded_upload_status',
+    {
+      description: 'Read upload/processing status, privacy, schedule, thumbnail and watch URL of a connected-channel video. Read-only.',
+      inputSchema: { video_id: z.string() },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async (a) => {
+      if (!deps.token) return fail('Google access token is missing. Please reconnect Google.');
+      const c: Ctx = { deps, token: deps.token, auth: { Authorization: `Bearer ${deps.token}` } };
+      const own = await ownedVideo(c, a.video_id);
+      if ('content' in own) return own;
+      const v = own.video;
+      const pp = v.processingDetails?.processingProgress;
+      const total = Number(pp?.partsTotal ?? 0);
+      return ok({
+        videoId: v.id,
+        title: v.snippet.title,
+        channel: own.channel.title,
+        uploadStatus: v.status.uploadStatus ?? 'unknown',
+        failureReason: v.status.failureReason ?? v.status.rejectionReason ?? null,
+        processingStatus: v.processingDetails?.processingStatus ?? 'unknown',
+        processingPercent: total ? Math.round((100 * Number(pp?.partsProcessed ?? 0)) / total) : null,
+        processingTimeLeftMs: pp?.timeLeftMs ? Number(pp.timeLeftMs) : null,
+        processingFailureReason: v.processingDetails?.processingFailureReason ?? null,
+        privacyStatus: v.status.privacyStatus,
+        publishAt: v.status.publishAt ?? null,
+        thumbnail: bestThumb(v.snippet),
+        watchUrl: watchUrl(v.id),
+      });
+    },
+  );
+}
