@@ -2402,7 +2402,9 @@ export default new OAuthResourceServer<Env, AuthProps>({
     resource_name: 'UNFADED Channel Manager',
   },
 
-  requiredScopes: ['mcp:read'],
+  // Advertised (401 challenge + protected-resource metadata) so clients request both up front.
+  // Not enforced here: read-only tokens are still accepted; write tools check mcp:write themselves.
+  requiredScopes: ['mcp:read', 'mcp:write'],
 
   validateToken: (env) => env.AUTH_SERVER.validateToken,
 

@@ -84,7 +84,7 @@ async function accessToken(as: Record<string, string>, scope: string) {
 it('walks an MCP client from the first 401 to a read, then steps up for a write', async () => {
   // The first 401 names the resource's baseline; the server's metadata lists its whole catalogue.
   const challenge = await mcp.fetch(RESOURCE);
-  expect(challenge.headers.get('WWW-Authenticate')).toContain('scope="mcp:read"');
+  expect(challenge.headers.get('WWW-Authenticate')).toContain('scope="mcp:read mcp:write"');
   const as = await discover();
   expect(as.scopes_supported).toEqual(['mcp:read', 'mcp:write', 'offline_access']);
 

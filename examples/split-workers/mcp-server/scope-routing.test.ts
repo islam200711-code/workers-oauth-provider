@@ -34,7 +34,7 @@ const WRITE = ['unfaded_upload_video', 'unfaded_set_thumbnail', 'unfaded_update_
 
 describe('mcp:write enforcement (index.ts)', () => {
   it('requires mcp:read for any access', async () => {
-    expect(resourceConfig.requiredScopes).toEqual(['mcp:read']);
+    expect(resourceConfig.requiredScopes).toEqual(['mcp:read', 'mcp:write']);
     expect((await route([])).status).toBe(403);
   });
   it('routes read-only tokens to the read handler and write tokens to the write handler', async () => {
