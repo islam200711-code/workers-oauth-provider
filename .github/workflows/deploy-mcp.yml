@@ -25,7 +25,7 @@ jobs:
         run: npm ci
 
       - name: Deploy MCP Server
-        run: npx wrangler deploy -c examples/split-workers/mcp-server/wrangler.jsonc
+        run: npx wrangler deploy -c examples/split-workers/mcp-server/wrangler.jsonc --experimental-provision=false
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
