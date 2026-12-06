@@ -120,8 +120,3 @@ binding `UPLOAD_STAGING`. No tokens, presigned URLs or public access are involve
 - To stage a new file: upload it to the bucket in the dashboard, then add its key, size, content type and
   SHA-256 to `STAGING_OBJECTS` (a code change, review and deploy).
 
-### Temporary diagnostic: `unfaded_verify_staging_sources`
-Takes no input. Runs `get()` on the two keys in `STAGING_OBJECTS` only, and returns for each: exists, size,
-content type, SHA-256 and per-field match. It never returns bytes or URLs and makes no Google/YouTube calls.
-It is gated server-side by `mcp:write` (the `readOnlyHint` annotation is informational, not a control).
-Remove it, and set the tool-count test back to 20, once the binding has been verified in production.

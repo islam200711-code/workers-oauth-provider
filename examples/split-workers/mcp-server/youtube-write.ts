@@ -15,7 +15,6 @@
 import { z } from 'zod';
 import { IdempotencyStore, type KvLike } from './idempotency';
 import {
-  inspectStagingObject,
   readStagingObject,
   STAGING_OBJECTS,
   STAGING_THUMBNAIL_KEYS,
@@ -1095,31 +1094,6 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
       });
       if (!res.ok) return fail(await apiError(res, c.token));
       return ok({ published: true, ...summary, currentVisibility: 'public' });
-    }
-  );
-
-  // 5b. staging diagnostics (temporary; R2 get() only, metadata + hashes only) --------
-  server.registerTool(
-    'unfaded_verify_staging_sources',
-    {
-      description:
-        'TEMPORARY diagnostic. Checks that the two approved objects in the private R2 staging bucket exist and match their expected size, content type and SHA-256. ' +
-        'Takes no input, reads only those two fixed keys, returns metadata and hashes only (never file contents or URLs), and makes no YouTube or Google calls. Requires mcp:write.',
-      inputSchema: {},
-      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    },
-    async () => {
-      // Server-side authorization: the same mcp:write gate as the write tools. Hints are not a control.
-      const c = guard();
-      if ('content' in c) return c;
-      if (!c.deps.staging) return fail('The staging bucket binding is not configured on this server.');
-      const manifest = c.deps.stagingManifest ?? STAGING_OBJECTS;
-      const objects = [];
-      for (const key of Object.keys(manifest)) {
-        const max = manifest[key].kind === 'video' ? MAX_VIDEO_BYTES : MAX_THUMB_BYTES;
-        objects.push(await inspectStagingObject(c.deps.staging, key, max, manifest));
-      }
-      return ok({ bucketBinding: 'UPLOAD_STAGING', allOk: objects.every((o) => o.ok), objects });
     }
   );
 

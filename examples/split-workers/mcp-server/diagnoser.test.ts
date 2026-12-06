@@ -199,9 +199,9 @@ describe('unfaded_video_performance_diagnoser handler', () => {
     const added = ['unfaded_upload_video', 'unfaded_set_thumbnail', 'unfaded_update_video_metadata',
       'unfaded_schedule_video', 'unfaded_publish_video', 'unfaded_upload_status'];
     for (const t of [...original, ...added]) expect(tools.has(t)).toBe(true);
-    // + 1 temporary R2 staging diagnostic (to be removed after the binding is verified).
-    expect(tools.has('unfaded_verify_staging_sources')).toBe(true);
-    expect(tools.size).toBe(21);
+    // The temporary R2 staging diagnostic has been removed.
+    expect(tools.has('unfaded_verify_staging_sources')).toBe(false);
+    expect(tools.size).toBe(20);
   });
 
   it('estimates short format from duration, keeps all core metrics, reports Google error without token', async () => {
