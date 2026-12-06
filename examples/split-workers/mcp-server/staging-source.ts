@@ -101,3 +101,61 @@ export async function readStagingObject(
     return 'Staging object sha256 mismatch: it is not the approved file. Nothing uploaded.';
   return new Uint8Array(buf);
 }
+
+/** Metadata-only report for one approved key. Never contains object bytes or URLs. */
+export interface StagingInspection {
+  key: string;
+  exists: boolean;
+  expected: { size: number; contentType: string; sha256: string };
+  found: { size: number | null; contentType: string | null; sha256: string | null };
+  match: { size: boolean; contentType: boolean; sha256: boolean };
+  ok: boolean;
+  error?: string;
+}
+
+/**
+ * Diagnostic: read one approved key with get() and report size, content type and SHA-256.
+ * Unlike readStagingObject it keeps going after a mismatch so the report shows every field,
+ * but it never returns the bytes. Objects larger than `maxBytes` are not read (hash = null).
+ */
+export async function inspectStagingObject(
+  bucket: StagingBucket,
+  key: string,
+  maxBytes: number,
+  manifest: Readonly<Record<string, StagingObjectSpec>> = STAGING_OBJECTS
+): Promise<StagingInspection> {
+  if (!Object.prototype.hasOwnProperty.call(manifest, key)) throw new Error('not an approved staging object');
+  const spec = manifest[key];
+  const report: StagingInspection = {
+    key,
+    exists: false,
+    expected: { size: spec.size, contentType: spec.contentType, sha256: spec.sha256 },
+    found: { size: null, contentType: null, sha256: null },
+    match: { size: false, contentType: false, sha256: false },
+    ok: false,
+  };
+  let obj: StagingObject | null;
+  try {
+    obj = await bucket.get(key);
+  } catch {
+    return { ...report, error: 'Could not read the staging object.' };
+  }
+  if (!obj) return { ...report, error: 'Staging object not found.' };
+  report.exists = true;
+  report.found.size = obj.size;
+  report.found.contentType = (obj.httpMetadata?.contentType ?? '').split(';')[0].trim().toLowerCase() || null;
+  if (obj.size <= maxBytes) {
+    const buf = await obj.arrayBuffer();
+    report.found.sha256 = await sha256Hex(buf);
+    if (buf.byteLength !== obj.size) report.error = 'Object was truncated while reading.';
+  } else {
+    report.error = `Object exceeds ${maxBytes} bytes; not read.`;
+  }
+  report.match = {
+    size: report.found.size === spec.size,
+    contentType: report.found.contentType === spec.contentType,
+    sha256: report.found.sha256 === spec.sha256,
+  };
+  report.ok = report.match.size && report.match.contentType && report.match.sha256 && !report.error;
+  return report;
+}

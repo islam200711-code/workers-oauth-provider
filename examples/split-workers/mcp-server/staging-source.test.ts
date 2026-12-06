@@ -204,3 +204,33 @@ describe('readStagingObject', () => {
     expect(t).toBeInstanceOf(Uint8Array);
   });
 });
+
+describe('inspectStagingObject', () => {
+  it('refuses keys outside the manifest without calling R2', async () => {
+    const { inspectStagingObject } = await import('./staging-source');
+    const log: string[] = [];
+    for (const k of ['nvidia-11-days/x.jpg', '../' + TKEY, '__proto__', 'nvidia-11-days/../' + 'THUMBNAIL_1280x720.jpg'])
+      await expect(inspectStagingObject(bucket(good(), log), k, 1e8, await manifest())).rejects.toThrow(/not an approved/);
+    expect(log).toEqual([]);
+  });
+  it('does not read objects over the size limit', async () => {
+    const { inspectStagingObject } = await import('./staging-source');
+    const r = await inspectStagingObject(bucket(good()), VKEY, 4, await manifest());
+    expect(r.found.sha256).toBeNull();
+    expect(r.ok).toBe(false);
+  });
+  it('verifies the real local Nvidia files against the production definitions when present', async () => {
+    const { inspectStagingObject } = await import('./staging-source');
+    const fsMod = 'node:fs';
+    const fs = (await import(fsMod)) as { existsSync: (p: string) => boolean; readFileSync: (p: string) => Uint8Array };
+    const files: Record<string, string> = {
+      [VKEY]: '/home/user/productions/short-nvidia-11-days/Final/WHY_NVIDIA_TOOK_BACK_ITS_CEO_AFTER_11_DAYS.mp4',
+      [TKEY]: '/home/user/productions/short-nvidia-11-days/Metadata/THUMBNAIL_1280x720.jpg',
+    };
+    if (!Object.values(files).every((p) => fs.existsSync(p))) return;
+    const store: Record<string, Stored> = {};
+    for (const [k, p] of Object.entries(files))
+      store[k] = { bytes: new Uint8Array(fs.readFileSync(p)), contentType: STAGING_OBJECTS[k].contentType };
+    for (const k of [VKEY, TKEY]) expect((await inspectStagingObject(bucket(store), k, 100 * 1024 * 1024)).ok).toBe(true);
+  });
+});
