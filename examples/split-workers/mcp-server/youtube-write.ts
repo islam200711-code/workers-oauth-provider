@@ -14,6 +14,14 @@
  */
 import { z } from 'zod';
 import { IdempotencyStore, type KvLike } from './idempotency';
+import {
+  readStagingObject,
+  STAGING_OBJECTS,
+  STAGING_THUMBNAIL_KEYS,
+  STAGING_VIDEO_KEYS,
+  type StagingBucket,
+  type StagingObjectSpec,
+} from './staging-source';
 
 export const YT = 'https://www.googleapis.com/youtube/v3';
 export const YT_UPLOAD = 'https://www.googleapis.com/upload/youtube/v3';
@@ -42,6 +50,10 @@ export interface WriteDeps {
   sleep: (ms: number) => Promise<void>;
   /** Optional persistent idempotency store (KV binding UPLOAD_IDEMPOTENCY). */
   kv?: KvLike;
+  /** Private R2 staging bucket (binding UPLOAD_STAGING). Only `get` of approved keys is used. */
+  staging?: StagingBucket;
+  /** Test hook; production uses STAGING_OBJECTS. */
+  stagingManifest?: Readonly<Record<string, StagingObjectSpec>>;
 }
 
 // ---------- small helpers ----------
@@ -373,6 +385,32 @@ export function droppedAttribution(before: string, after: string): string[] {
     .filter((l) => !after.includes(l));
 }
 
+/** Exactly one of source_url / source_object_key must be given. */
+function sourceChoice(a: {
+  source_url?: unknown;
+  source_object_key?: unknown;
+}): { kind: 'url'; url: string } | { kind: 'key'; key: string } | string {
+  const hasUrl = a.source_url !== undefined && a.source_url !== '';
+  const hasKey = a.source_object_key !== undefined && a.source_object_key !== '';
+  if (hasUrl === hasKey) return 'Provide exactly one of source_url or source_object_key.';
+  if (hasKey) {
+    if (typeof a.source_object_key !== 'string') return 'source_object_key must be a string.';
+    return { kind: 'key', key: a.source_object_key };
+  }
+  if (typeof a.source_url !== 'string') return 'source_url must be a string.';
+  return { kind: 'url', url: a.source_url };
+}
+
+async function stagingSource(
+  c: Ctx,
+  key: string,
+  kind: 'video' | 'thumbnail',
+  max: number
+): Promise<Uint8Array | ToolResult> {
+  const r = await readStagingObject(c.deps.staging, key, kind, max, c.deps.stagingManifest);
+  return typeof r === 'string' ? fail(r) : r;
+}
+
 async function fetchSource(c: Ctx, url: string, max: number): Promise<Uint8Array | ToolResult> {
   // The Google token is never sent to the source host: only plain GETs, no auth headers.
   let current = url;
@@ -532,9 +570,14 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
       description:
         'Upload ONE video to the connected UNFADED channel with a resumable upload. Only call this after the user explicitly asked to upload this specific video. ' +
         'Visibility defaults to PRIVATE; "unlisted" is allowed only if the user asked for it; PUBLIC IS NOT ACCEPTED here (use unfaded_publish_video separately). ' +
-        'All metadata must come from the user or their approved SEO package; never invent it. The worker downloads the file from source_url (https).',
+        'All metadata must come from the user or their approved SEO package; never invent it. ' +
+        'Source: EITHER source_url (https download) OR source_object_key (an approved object in the private R2 staging bucket, verified by size, type and SHA-256).',
       inputSchema: {
-        source_url: z.string().describe('https URL of the video file (max 100 MB).'),
+        source_url: z.string().optional().describe('https URL of the video file (max 100 MB).'),
+        source_object_key: z
+          .string()
+          .optional()
+          .describe(`Approved R2 staging object key. Allowed: ${STAGING_VIDEO_KEYS.join(', ')}`),
         idempotency_key: z
           .string()
           .regex(/^[a-z0-9-]{8,40}$/)
@@ -567,6 +610,10 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
     async (a) => {
       const c = guard();
       if ('content' in c) return c;
+      const src = sourceChoice(a);
+      if (typeof src === 'string') return fail(src);
+      if (src.kind === 'key' && a.sha256 && a.sha256 !== (c.deps.stagingManifest ?? STAGING_OBJECTS)[src.key]?.sha256)
+        return fail('sha256 does not match the approved staging object. Nothing uploaded.');
       if ((a.privacy_status as string) === 'public')
         return fail('Public upload is not allowed. Upload private/unlisted, then use unfaded_publish_video.');
       const ch = await myChannel(c);
@@ -654,7 +701,10 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
             }
           }
 
-          const bytes = await fetchSource(c, a.source_url, MAX_VIDEO_BYTES);
+          const bytes =
+            src.kind === 'key'
+              ? await stagingSource(c, src.key, 'video', MAX_VIDEO_BYTES)
+              : await fetchSource(c, src.url, MAX_VIDEO_BYTES);
           if (!(bytes instanceof Uint8Array)) return bytes;
           const mime = sniffVideo(bytes);
           if (!mime) return fail('The source file is not a recognised video container (MP4/MOV/WebM/AVI).');
@@ -724,16 +774,23 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
     'unfaded_set_thumbnail',
     {
       description:
-        'Set a custom JPEG/PNG thumbnail (max 2 MB) on a video of the connected channel. Waits for processing if required. The worker downloads the image from source_url (https). Only on explicit user request.',
+        'Set a custom JPEG/PNG thumbnail (max 2 MB) on a video of the connected channel. Waits for processing if required. ' +
+        'Source: EITHER source_url (https download) OR source_object_key (an approved object in the private R2 staging bucket, verified by size, type and SHA-256). Only on explicit user request.',
       inputSchema: {
         video_id: z.string(),
-        source_url: z.string(),
+        source_url: z.string().optional(),
+        source_object_key: z
+          .string()
+          .optional()
+          .describe(`Approved R2 staging object key. Allowed: ${STAGING_THUMBNAIL_KEYS.join(', ')}`),
       },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     },
     async (a) => {
       const c = guard();
       if ('content' in c) return c;
+      const src = sourceChoice(a);
+      if (typeof src === 'string') return fail(src);
       const own = await ownedVideo(c, a.video_id);
       if ('content' in own) return own;
       const p = own.video.processingDetails?.processingStatus;
@@ -752,7 +809,10 @@ export function registerWriteTools(server: Registrar, deps: WriteDeps) {
           'The video is still processing. Try again after unfaded_upload_status shows processingStatus "succeeded".',
           { processingStatus: p, retryable: true }
         );
-      const img = await fetchSource(c, a.source_url, MAX_THUMB_BYTES);
+      const img =
+        src.kind === 'key'
+          ? await stagingSource(c, src.key, 'thumbnail', MAX_THUMB_BYTES)
+          : await fetchSource(c, src.url, MAX_THUMB_BYTES);
       if (!(img instanceof Uint8Array)) return img;
       const mime = sniffImage(img);
       if (!mime) return fail('Thumbnail must be a JPEG or PNG file.');

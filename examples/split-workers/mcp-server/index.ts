@@ -20,6 +20,7 @@ import {
   type GoogleApiErrorDetails,
 } from './video-format';
 import { registerWriteTools } from './youtube-write';
+import type { StagingBucket } from './staging-source';
 
 interface AuthProps {
   userId: string;
@@ -33,9 +34,14 @@ interface Env {
   AUTH_SERVER: AuthorizationServerBinding<AuthProps>;
   /** Persistent upload idempotency records (KV namespace unfaded-upload-idempotency; see idempotency.ts). */
   UPLOAD_IDEMPOTENCY: KVNamespace;
+  /**
+   * Private R2 staging bucket `unfaded-upload-staging`. The binding can technically read and
+   * write; the code only calls get() on the exact keys in staging-source.ts.
+   */
+  UPLOAD_STAGING: R2Bucket;
 }
 
-function createServer(hasWriteScope = false, uploadKv?: KVNamespace) {
+function createServer(hasWriteScope = false, uploadKv?: KVNamespace, staging?: StagingBucket) {
   const server = new McpServer({
     name: 'UNFADED Channel Manager',
     version: '1.2.0',
@@ -2383,14 +2389,16 @@ if (allVideoIds.length > 0) {
     now: () => Date.now(),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     kv: uploadKv,
+    staging,
   });
 
   return server;
 }
 
 const readHandler = createMcpHandler(() => createServer(false));
-// The write handler is built per request so it can receive the optional KV binding from env.
-const writeHandlerFor = (env: Env) => createMcpHandler(() => createServer(true, env.UPLOAD_IDEMPOTENCY));
+// The write handler is built per request so it can receive the KV and R2 staging bindings from env.
+const writeHandlerFor = (env: Env) =>
+  createMcpHandler(() => createServer(true, env.UPLOAD_IDEMPOTENCY, env.UPLOAD_STAGING));
 
 export default new OAuthResourceServer<Env, AuthProps>({
   resourceMetadata: {

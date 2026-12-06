@@ -1,6 +1,6 @@
 # UNFADED YouTube write tools: operations guide
 
-Status: **feature branch only** (`feat/youtube-write-tools`). It is not merged or deployed.
+Status: merged and deployed (write tools). The R2 staging source is on branch `feat/r2-staging-source` and is not merged or deployed.
 
 ## Tools
 
@@ -103,3 +103,19 @@ The source file is buffered in Worker memory, so the cap is 100 MB. That is abou
 about 3.5 min at 720p/4 Mbps: fine for Shorts, **not** for long-form. Long-form needs chunked
 resumable upload: 8 MiB chunks, each fetched from the source with an HTTP Range request and
 forwarded, so the whole file is never held in memory.
+
+## R2 staging source (binding `UPLOAD_STAGING`)
+
+`unfaded_upload_video` and `unfaded_set_thumbnail` accept **either** `source_url` (unchanged) **or**
+`source_object_key`, which reads from the private R2 bucket `unfaded-upload-staging` through the Worker
+binding `UPLOAD_STAGING`. No tokens, presigned URLs or public access are involved.
+
+- Only the exact keys in `mcp-server/staging-source.ts` (`STAGING_OBJECTS`) are readable. Each carries its
+  expected size, content type, SHA-256 and the tool that may use it (video vs thumbnail). Anything else,
+  including traversal or case variants, is refused before R2 is called.
+- Before any byte reaches YouTube the object must exist and match size, content type and SHA-256.
+- The code calls only `get()`. **The binding itself is not read-only**: Worker code could put, delete or
+  list. The restriction is in this code, and the `StagingBucket` type exposes only `get`.
+- No HTTP route or read tool exposes the bucket. Only the `mcp:write` handler receives the binding.
+- To stage a new file: upload it to the bucket in the dashboard, then add its key, size, content type and
+  SHA-256 to `STAGING_OBJECTS` (a code change, review and deploy).

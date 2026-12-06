@@ -632,6 +632,9 @@ describe('SSRF: DNS and redirect scenarios', () => {
     // Upload idempotency KV is bound to its own namespace, never the OAuth store.
     expect(cfg).toMatch(/"binding": "UPLOAD_IDEMPOTENCY",\s*"id": "524bc87eef114dc9b22b920915dfaa4c"/);
     expect(cfg).not.toMatch(/OAUTH_KV|41b229b1ecc448e3a912bf9d0d09a63a/);
+    // R2 staging bucket is bound by name; auth-server service binding is preserved.
+    expect(cfg).toMatch(/"binding": "UPLOAD_STAGING",\s*"bucket_name": "unfaded-upload-staging"/);
+    expect(cfg).toMatch(/"binding": "AUTH_SERVER",\s*"service": "unfaded-auth-server"/);
   });
   const route = (handler: (url: string) => Response | undefined) =>
     (async (i: any, init: any = {}) => handler(String(i)) ?? mockFetch(i, init)) as typeof fetch;
@@ -648,5 +651,93 @@ describe('SSRF: DNS and redirect scenarios', () => {
     setup({ fetch: route((u) => { seen.push(u); return u === T.source_url ? new Response(null, { status: 302, headers: { location: loc } }) : undefined; }) });
     expect((await call('unfaded_set_thumbnail', T)).data.error).toMatch(/Redirect rejected/);
     expect(seen.filter((u) => !u.includes('googleapis'))).toEqual([T.source_url]);
+  });
+});
+
+// ---------------- R2 staging source (binding UPLOAD_STAGING) ----------------
+describe('R2 staging source', () => {
+  const VKEY = 'nvidia-11-days/WHY_NVIDIA_TOOK_BACK_ITS_CEO_AFTER_11_DAYS.mp4';
+  const TKEY = 'nvidia-11-days/THUMBNAIL_1280x720.jpg';
+  const hex = async (b: Uint8Array) =>
+    [...new Uint8Array(await crypto.subtle.digest('SHA-256', b))].map((x) => x.toString(16).padStart(2, '0')).join('');
+  let getLog: string[];
+  let stored: Record<string, { bytes: Uint8Array; ct: string }>;
+  const staging = {
+    get: async (k: string) => {
+      getLog.push(k);
+      const o = stored[k];
+      return o ? { size: o.bytes.byteLength, httpMetadata: { contentType: o.ct }, arrayBuffer: async () => o.bytes.slice().buffer } : null;
+    },
+  };
+  let manifest: Record<string, any>;
+  beforeEach(async () => {
+    getLog = [];
+    stored = { [VKEY]: { bytes: MP4, ct: 'video/mp4' }, [TKEY]: { bytes: JPG, ct: 'image/jpeg' } };
+    manifest = {
+      [VKEY]: { size: MP4.byteLength, sha256: await hex(MP4), contentType: 'video/mp4', kind: 'video' },
+      [TKEY]: { size: JPG.byteLength, sha256: await hex(JPG), contentType: 'image/jpeg', kind: 'thumbnail' },
+    };
+    setup({ staging, stagingManifest: manifest });
+  });
+  const { source_url: _u, ...BASE } = UPLOAD;
+
+  it('uploads the approved video from R2 as PRIVATE, without any source download', async () => {
+    const r = await call('unfaded_upload_video', { ...BASE, source_object_key: VKEY });
+    expect(r.data.uploaded).toBe(true);
+    expect(r.data.privacyStatus).toBe('private');
+    expect(r.data.bytes).toBe(MP4.byteLength);
+    expect(getLog).toEqual([VKEY]);
+    expect(calls.some((c) => c.url.includes('files.example'))).toBe(false);
+  });
+
+  it('sets the approved thumbnail from R2', async () => {
+    const r = await call('unfaded_set_thumbnail', { video_id: VID, source_object_key: TKEY });
+    expect(r.data.thumbnailSet).toBe(true);
+    expect(r.data.mime).toBe('image/jpeg');
+    expect(getLog).toEqual([TKEY]);
+  });
+
+  it('rejects unknown keys, traversal and cross-use; nothing is inserted', async () => {
+    for (const k of ['nvidia-11-days/x.mp4', 'nvidia-11-days/../x.mp4', `../${VKEY}`, TKEY])
+      expect((await call('unfaded_upload_video', { ...BASE, source_object_key: k })).data.error).toMatch(/not an approved/);
+    for (const k of [VKEY, 'nvidia-11-days/../THUMBNAIL_1280x720.jpg'])
+      expect((await call('unfaded_set_thumbnail', { video_id: VID, source_object_key: k })).data.error).toMatch(/not an approved/);
+    expect(getLog).toEqual([]);
+    expect(inserts).toBe(0);
+  });
+
+  it('requires exactly one source', async () => {
+    expect((await call('unfaded_upload_video', { ...BASE })).data.error).toMatch(/exactly one/);
+    expect((await call('unfaded_upload_video', { ...UPLOAD, source_object_key: VKEY })).data.error).toMatch(/exactly one/);
+    expect((await call('unfaded_set_thumbnail', { video_id: VID })).data.error).toMatch(/exactly one/);
+    expect(inserts).toBe(0);
+  });
+
+  it('rejects missing objects, wrong size/type/hash and a mismatching caller sha256', async () => {
+    delete stored[VKEY];
+    expect((await call('unfaded_upload_video', { ...BASE, source_object_key: VKEY })).data.error).toMatch(/not found/);
+    stored[VKEY] = { bytes: MP4.slice(0, 12), ct: 'video/mp4' };
+    expect((await call('unfaded_upload_video', { ...BASE, source_object_key: VKEY })).data.error).toMatch(/size mismatch/);
+    stored[VKEY] = { bytes: MP4, ct: 'text/plain' };
+    expect((await call('unfaded_upload_video', { ...BASE, source_object_key: VKEY })).data.error).toMatch(/content type/);
+    const t = new Uint8Array(MP4); t[19] = 0;
+    stored[VKEY] = { bytes: t, ct: 'video/mp4' };
+    expect((await call('unfaded_upload_video', { ...BASE, source_object_key: VKEY })).data.error).toMatch(/sha256 mismatch/);
+    stored[VKEY] = { bytes: MP4, ct: 'video/mp4' };
+    expect((await call('unfaded_upload_video', { ...BASE, source_object_key: VKEY, sha256: 'a'.repeat(64) })).data.error).toMatch(/does not match the approved/);
+    expect(inserts).toBe(0);
+  });
+
+  it('still requires mcp:write for the R2 source', async () => {
+    setup({ staging, stagingManifest: manifest, hasWriteScope: false });
+    expect((await call('unfaded_upload_video', { ...BASE, source_object_key: VKEY })).data.error).toMatch(/mcp:write/);
+    expect((await call('unfaded_set_thumbnail', { video_id: VID, source_object_key: TKEY })).data.error).toMatch(/mcp:write/);
+    expect(getLog).toEqual([]);
+  });
+
+  it('reports a missing binding cleanly', async () => {
+    setup({ stagingManifest: manifest });
+    expect((await call('unfaded_upload_video', { ...BASE, source_object_key: VKEY })).data.error).toMatch(/binding is not configured/);
+    expect(inserts).toBe(0);
   });
 });

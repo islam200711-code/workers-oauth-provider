@@ -15,6 +15,12 @@
       "id": "524bc87eef114dc9b22b920915dfaa4c"
     }
   ],
+  "r2_buckets": [
+    {
+      "binding": "UPLOAD_STAGING",
+      "bucket_name": "unfaded-upload-staging"
+    }
+  ],
   "services": [
     {
       "binding": "AUTH_SERVER",
