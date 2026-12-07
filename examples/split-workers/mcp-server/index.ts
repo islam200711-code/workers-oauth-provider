@@ -20,6 +20,7 @@ import {
   type GoogleApiErrorDetails,
 } from './video-format';
 import { registerWriteTools } from './youtube-write';
+import { registerAnalyticsExtraTools } from './analytics-extra';
 import type { StagingBucket } from './staging-source';
 
 interface AuthProps {
@@ -44,7 +45,7 @@ interface Env {
 function createServer(hasWriteScope = false, uploadKv?: KVNamespace, staging?: StagingBucket) {
   const server = new McpServer({
     name: 'UNFADED Channel Manager',
-    version: '1.2.0',
+    version: '1.3.0',
   });
 
   const props = getMcpAuthContext()?.props as AuthProps;
@@ -2380,6 +2381,14 @@ if (allVideoIds.length > 0) {
       };
     },
   );
+
+  // Read-only analytics: audience retention + audience/discovery breakdowns (2026-12-07).
+  registerAnalyticsExtraTools(server, {
+    token: props?.googleAccessToken,
+    email: props?.email,
+    fetch: (input, init) => fetch(input, init),
+    now: () => Date.now(),
+  });
 
   // Write tools (upload / thumbnail / metadata / schedule / publish) + read-only status.
   registerWriteTools(server, {

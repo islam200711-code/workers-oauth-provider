@@ -42,10 +42,10 @@ describe('mcp:write enforcement (index.ts)', () => {
     expect(Number(await (await route(['mcp:read', 'mcp:write'])).text())).toBeGreaterThanOrEqual(1);
     expect(await (await route(['mcp:read', 'mcp:writer'])).text()).toBe('0'); // no prefix tricks
   });
-  it('read handler: all 14 original tools + status present; every write tool refuses before any network call', async () => {
+  it('read handler: all 14 original tools + status + read-only analytics present; every write tool refuses before any network call', async () => {
     tools.clear();
     factories[0]();
-    for (const t of [...ORIGINAL, 'unfaded_upload_status', ...WRITE]) expect(tools.has(t), t).toBe(true);
+    for (const t of [...ORIGINAL, 'unfaded_upload_status', 'unfaded_audience_retention', 'unfaded_audience_breakdown', ...WRITE]) expect(tools.has(t), t).toBe(true);
     const spy = vi.spyOn(globalThis, 'fetch');
     for (const t of WRITE) {
       const r = await tools.get(t)({ video_id: 'abcDEF12345', mode: 'execute', confirmation_token: '1.x', source_url: 'https://a.example/v.mp4' });

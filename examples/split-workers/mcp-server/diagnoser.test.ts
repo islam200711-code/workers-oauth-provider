@@ -197,11 +197,12 @@ describe('unfaded_video_performance_diagnoser handler', () => {
       'unfaded_trend_discovery', 'unfaded_topic_opportunity_finder', 'unfaded_content_gap_finder',
       'unfaded_story_angle_finder', 'unfaded_hook_analyzer', 'unfaded_title_optimizer', 'unfaded_thumbnail_analyzer'];
     const added = ['unfaded_upload_video', 'unfaded_set_thumbnail', 'unfaded_update_video_metadata',
-      'unfaded_schedule_video', 'unfaded_publish_video', 'unfaded_upload_status'];
+      'unfaded_schedule_video', 'unfaded_publish_video', 'unfaded_upload_status',
+      'unfaded_audience_retention', 'unfaded_audience_breakdown'];
     for (const t of [...original, ...added]) expect(tools.has(t)).toBe(true);
     // The temporary R2 staging diagnostic has been removed.
     expect(tools.has('unfaded_verify_staging_sources')).toBe(false);
-    expect(tools.size).toBe(20);
+    expect(tools.size).toBe(22);
   });
 
   it('estimates short format from duration, keeps all core metrics, reports Google error without token', async () => {
