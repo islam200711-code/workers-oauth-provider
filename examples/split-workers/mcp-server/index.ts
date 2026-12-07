@@ -21,6 +21,7 @@ import {
 } from './video-format';
 import { registerWriteTools } from './youtube-write';
 import { registerAnalyticsExtraTools } from './analytics-extra';
+import { registerCommunityTools } from './channel-community';
 import type { StagingBucket } from './staging-source';
 
 interface AuthProps {
@@ -45,7 +46,7 @@ interface Env {
 function createServer(hasWriteScope = false, uploadKv?: KVNamespace, staging?: StagingBucket) {
   const server = new McpServer({
     name: 'UNFADED Channel Manager',
-    version: '1.3.0',
+    version: '1.4.0',
   });
 
   const props = getMcpAuthContext()?.props as AuthProps;
@@ -2388,6 +2389,13 @@ if (allVideoIds.length > 0) {
     email: props?.email,
     fetch: (input, init) => fetch(input, init),
     now: () => Date.now(),
+  });
+
+  // Upload inventory + comments (read) and comment reply (write, mcp:write only) (2026-12-07).
+  registerCommunityTools(server, {
+    token: props?.googleAccessToken,
+    hasWriteScope,
+    fetch: (input, init) => fetch(input, init),
   });
 
   // Write tools (upload / thumbnail / metadata / schedule / publish) + read-only status.

@@ -202,7 +202,7 @@ describe('unfaded_video_performance_diagnoser handler', () => {
     for (const t of [...original, ...added]) expect(tools.has(t)).toBe(true);
     // The temporary R2 staging diagnostic has been removed.
     expect(tools.has('unfaded_verify_staging_sources')).toBe(false);
-    expect(tools.size).toBe(22);
+    expect(tools.size).toBe(25); // 22 + list_uploads, list_channel_comments, reply_to_comment (v1.4.0)
   });
 
   it('estimates short format from duration, keeps all core metrics, reports Google error without token', async () => {
