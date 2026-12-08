@@ -1,4 +1,3 @@
-
 import {
   OAuthResourceServer,
   insufficientScope,
@@ -7,10 +6,7 @@ import {
 
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import {
-  createMcpHandler,
-  getMcpAuthContext,
-} from 'agents/mcp/server';
+import { createMcpHandler, getMcpAuthContext } from 'agents/mcp/server';
 import {
   estimateVideoFormat,
   isUnsupportedImpressionMetricError,
@@ -49,7 +45,7 @@ function createServer(hasWriteScope = false, uploadKv?: KVNamespace, staging?: S
     version: '1.4.0',
   });
 
-  const props = getMcpAuthContext()?.props as AuthProps;
+  const props = getMcpAuthContext()?.props as AuthProps | undefined;
 
   server.registerTool(
     'unfaded_whoami',
@@ -62,13 +58,13 @@ function createServer(hasWriteScope = false, uploadKv?: KVNamespace, staging?: S
           type: 'text',
           text: JSON.stringify({
             application: 'UNFADED',
-            email: props.email,
-            displayName: props.displayName,
-            authenticated: true,
+            email: props?.email ?? null,
+            displayName: props?.displayName ?? null,
+            authenticated: Boolean(props?.googleAccessToken),
           }),
         },
       ],
-    }),
+    })
   );
 
   server.registerTool(
@@ -90,14 +86,11 @@ function createServer(hasWriteScope = false, uploadKv?: KVNamespace, staging?: S
         };
       }
 
-      const response = await fetch(
-        'https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true',
-        {
-          headers: {
-            Authorization: `Bearer ${props.googleAccessToken}`,
-          },
+      const response = await fetch('https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true', {
+        headers: {
+          Authorization: `Bearer ${props.googleAccessToken}`,
         },
-      );
+      });
 
       if (!response.ok) {
         const error = await response.text();
@@ -147,12 +140,12 @@ function createServer(hasWriteScope = false, uploadKv?: KVNamespace, staging?: S
                 channels,
               },
               null,
-              2,
+              2
             ),
           },
         ],
       };
-    },
+    }
   );
 
   server.registerTool(
@@ -180,25 +173,20 @@ function createServer(hasWriteScope = false, uploadKv?: KVNamespace, staging?: S
       const startDate = new Date(endDate);
       startDate.setUTCDate(startDate.getUTCDate() - 27);
 
-      const formatDate = (date: Date) =>
-        date.toISOString().slice(0, 10);
+      const formatDate = (date: Date) => date.toISOString().slice(0, 10);
 
       const params = new URLSearchParams({
         ids: 'channel==MINE',
         startDate: formatDate(startDate),
         endDate: formatDate(endDate),
-        metrics:
-          'views,estimatedMinutesWatched,averageViewDuration,subscribersGained,subscribersLost',
+        metrics: 'views,estimatedMinutesWatched,averageViewDuration,subscribersGained,subscribersLost',
       });
 
-      const response = await fetch(
-        `https://youtubeanalytics.googleapis.com/v2/reports?${params}`,
-        {
-          headers: {
-            Authorization: `Bearer ${props.googleAccessToken}`,
-          },
+      const response = await fetch(`https://youtubeanalytics.googleapis.com/v2/reports?${params}`, {
+        headers: {
+          Authorization: `Bearer ${props.googleAccessToken}`,
         },
-      );
+      });
 
       if (!response.ok) {
         const error = await response.text();
@@ -241,12 +229,12 @@ function createServer(hasWriteScope = false, uploadKv?: KVNamespace, staging?: S
                 analytics: result.rows ?? [],
               },
               null,
-              2,
+              2
             ),
           },
         ],
       };
-    },
+    }
   );
 
   server.registerTool(
@@ -267,22 +255,14 @@ function createServer(hasWriteScope = false, uploadKv?: KVNamespace, staging?: S
           .max(365)
           .optional()
           .describe('Only include videos published within this many days'),
-        maxResults: z
-          .number()
-          .int()
-          .min(5)
-          .max(25)
-          .optional()
-          .describe('Number of videos to return'),
+        maxResults: z.number().int().min(5).max(25).optional().describe('Number of videos to return'),
       },
     },
     async ({ query, order, publishedWithinDays, maxResults }) => {
       if (!props?.googleAccessToken) {
         return {
           isError: true,
-          content: [
-            { type: 'text', text: 'Google token missing. Reconnect Google.' },
-          ],
+          content: [{ type: 'text', text: 'Google token missing. Reconnect Google.' }],
         };
       }
 
@@ -299,20 +279,15 @@ function createServer(hasWriteScope = false, uploadKv?: KVNamespace, staging?: S
 
       if (publishedWithinDays) {
         const publishedAfter = new Date();
-        publishedAfter.setUTCDate(
-          publishedAfter.getUTCDate() - publishedWithinDays,
-        );
+        publishedAfter.setUTCDate(publishedAfter.getUTCDate() - publishedWithinDays);
         params.set('publishedAfter', publishedAfter.toISOString());
       }
 
-      const searchResponse = await fetch(
-        `https://www.googleapis.com/youtube/v3/search?${params}`,
-        {
-          headers: {
-            Authorization: `Bearer ${props.googleAccessToken}`,
-          },
+      const searchResponse = await fetch(`https://www.googleapis.com/youtube/v3/search?${params}`, {
+        headers: {
+          Authorization: `Bearer ${props.googleAccessToken}`,
         },
-      );
+      });
 
       if (!searchResponse.ok) {
         const error = await searchResponse.text();
@@ -344,21 +319,15 @@ function createServer(hasWriteScope = false, uploadKv?: KVNamespace, staging?: S
         }>;
       }>();
 
-      const videos = (searchData.items ?? []).filter(
-        (item) => item.id?.videoId,
-      );
+      const videos = (searchData.items ?? []).filter((item) => item.id?.videoId);
 
       if (videos.length === 0) {
         return {
-          content: [
-            { type: 'text', text: `No videos found for: ${query}` },
-          ],
+          content: [{ type: 'text', text: `No videos found for: ${query}` }],
         };
       }
 
-      const videoIds = videos
-        .map((item) => item.id!.videoId!)
-        .join(',');
+      const videoIds = videos.map((item) => item.id!.videoId!).join(',');
 
       const detailsResponse = await fetch(
         `https://www.googleapis.com/youtube/v3/videos?part=statistics,contentDetails&id=${videoIds}`,
@@ -366,7 +335,7 @@ function createServer(hasWriteScope = false, uploadKv?: KVNamespace, staging?: S
           headers: {
             Authorization: `Bearer ${props.googleAccessToken}`,
           },
-        },
+        }
       );
 
       if (!detailsResponse.ok) {
@@ -396,9 +365,7 @@ function createServer(hasWriteScope = false, uploadKv?: KVNamespace, staging?: S
         }>;
       }>();
 
-      const detailsMap = new Map(
-  (detailsData.items ?? []).map((video) => [video.id, video] as const),
-);
+      const detailsMap = new Map((detailsData.items ?? []).map((video) => [video.id, video] as const));
 
       const results = videos.map((item) => {
         const id = item.id!.videoId!;
@@ -411,18 +378,11 @@ function createServer(hasWriteScope = false, uploadKv?: KVNamespace, staging?: S
           channelId: snippet.channelId ?? '',
           publishedAt: snippet.publishedAt ?? '',
           views: Number(details?.statistics?.viewCount ?? 0),
-          likes: details?.statistics?.likeCount
-  ? Number(details.statistics.likeCount)
-  : null,
-comments: details?.statistics?.commentCount
-  ? Number(details.statistics.commentCount)
-  : null,
+          likes: details?.statistics?.likeCount ? Number(details.statistics.likeCount) : null,
+          comments: details?.statistics?.commentCount ? Number(details.statistics.commentCount) : null,
           duration: details?.contentDetails?.duration ?? 'Unknown',
           thumbnail:
-            snippet.thumbnails?.high?.url ??
-            snippet.thumbnails?.medium?.url ??
-            snippet.thumbnails?.default?.url ??
-            '',
+            snippet.thumbnails?.high?.url ?? snippet.thumbnails?.medium?.url ?? snippet.thumbnails?.default?.url ?? '',
           videoUrl: `https://www.youtube.com/watch?v=${id}`,
         };
       });
@@ -440,12 +400,12 @@ comments: details?.statistics?.commentCount
                 videos: results,
               },
               null,
-              2,
+              2
             ),
           },
         ],
       };
-    },
+    }
   );
 
   server.registerTool(
@@ -462,13 +422,7 @@ comments: details?.statistics?.commentCount
           .max(90)
           .optional()
           .describe('Research videos published within the last 7, 30 or 90 days'),
-        maxResults: z
-          .number()
-          .int()
-          .min(5)
-          .max(25)
-          .optional()
-          .describe('Number of videos to analyze'),
+        maxResults: z.number().int().min(5).max(25).optional().describe('Number of videos to analyze'),
       },
     },
     async ({ query, periodDays, maxResults }) => {
@@ -500,14 +454,11 @@ comments: details?.statistics?.commentCount
         publishedAfter: publishedAfter.toISOString(),
       });
 
-      const searchResponse = await fetch(
-        `https://www.googleapis.com/youtube/v3/search?${params}`,
-        {
-          headers: {
-            Authorization: `Bearer ${props.googleAccessToken}`,
-          },
+      const searchResponse = await fetch(`https://www.googleapis.com/youtube/v3/search?${params}`, {
+        headers: {
+          Authorization: `Bearer ${props.googleAccessToken}`,
         },
-      );
+      });
 
       if (!searchResponse.ok) {
         const error = await searchResponse.text();
@@ -539,9 +490,7 @@ comments: details?.statistics?.commentCount
         }>;
       }>();
 
-      const videos = (searchData.items ?? []).filter(
-        (item) => item.id?.videoId,
-      );
+      const videos = (searchData.items ?? []).filter((item) => item.id?.videoId);
 
       if (videos.length === 0) {
         return {
@@ -562,7 +511,7 @@ comments: details?.statistics?.commentCount
           headers: {
             Authorization: `Bearer ${props.googleAccessToken}`,
           },
-        },
+        }
       );
 
       if (!detailsResponse.ok) {
@@ -592,9 +541,7 @@ comments: details?.statistics?.commentCount
         }>;
       }>();
 
-      const detailsMap = new Map(
-        (detailsData.items ?? []).map((video) => [video.id, video] as const),
-      );
+      const detailsMap = new Map((detailsData.items ?? []).map((video) => [video.id, video] as const));
 
       const now = Date.now();
 
@@ -604,11 +551,7 @@ comments: details?.statistics?.commentCount
         const details = detailsMap.get(id);
         const publishedAt = snippet.publishedAt ?? '';
         const ageDays = publishedAt
-          ? Math.max(
-              1,
-              (now - new Date(publishedAt).getTime()) /
-                (1000 * 60 * 60 * 24),
-            )
+          ? Math.max(1, (now - new Date(publishedAt).getTime()) / (1000 * 60 * 60 * 24))
           : null;
         const views = Number(details?.statistics?.viewCount ?? 0);
 
@@ -618,28 +561,18 @@ comments: details?.statistics?.commentCount
           channelId: snippet.channelId ?? '',
           publishedAt,
           views,
-          likes: details?.statistics?.likeCount
-            ? Number(details.statistics.likeCount)
-            : null,
-          comments: details?.statistics?.commentCount
-            ? Number(details.statistics.commentCount)
-            : null,
+          likes: details?.statistics?.likeCount ? Number(details.statistics.likeCount) : null,
+          comments: details?.statistics?.commentCount ? Number(details.statistics.commentCount) : null,
           duration: details?.contentDetails?.duration ?? 'Unknown',
           thumbnail:
-            snippet.thumbnails?.high?.url ??
-            snippet.thumbnails?.medium?.url ??
-            snippet.thumbnails?.default?.url ??
-            '',
+            snippet.thumbnails?.high?.url ?? snippet.thumbnails?.medium?.url ?? snippet.thumbnails?.default?.url ?? '',
           videoUrl: `https://www.youtube.com/watch?v=${id}`,
           ageDays: ageDays === null ? null : Math.round(ageDays * 10) / 10,
-          estimatedViewsPerDay:
-            ageDays === null ? null : Math.round(views / ageDays),
+          estimatedViewsPerDay: ageDays === null ? null : Math.round(views / ageDays),
         };
       });
 
-      results.sort(
-        (a, b) => b.estimatedViewsPerDay! - a.estimatedViewsPerDay!,
-      );
+      results.sort((a, b) => b.estimatedViewsPerDay! - a.estimatedViewsPerDay!);
 
       return {
         content: [
@@ -656,12 +589,12 @@ comments: details?.statistics?.commentCount
                 videos: results,
               },
               null,
-              2,
+              2
             ),
           },
         ],
       };
-    },
+    }
   );
 
   server.registerTool(
@@ -670,10 +603,7 @@ comments: details?.statistics?.commentCount
       description:
         'Retrieve YouTube Analytics for one video owned by the authenticated channel. Returns views, estimated watch time, average view duration, likes, comments, shares, subscribers gained and lost for a selected date range.',
       inputSchema: {
-        videoId: z
-          .string()
-          .min(6)
-          .describe('YouTube video ID, not the full URL'),
+        videoId: z.string().min(6).describe('YouTube video ID, not the full URL'),
         startDate: z
           .string()
           .regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -711,8 +641,7 @@ comments: details?.statistics?.commentCount
         };
       }
 
-      const formatDate = (date: Date) =>
-        date.toISOString().slice(0, 10);
+      const formatDate = (date: Date) => date.toISOString().slice(0, 10);
 
       const defaultEnd = new Date();
       defaultEnd.setUTCDate(defaultEnd.getUTCDate() - 2);
@@ -725,10 +654,7 @@ comments: details?.statistics?.commentCount
 
       const validDate = (value: string) => {
         const parsed = new Date(`${value}T00:00:00Z`);
-        return (
-          !Number.isNaN(parsed.getTime()) &&
-          parsed.toISOString().slice(0, 10) === value
-        );
+        return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
       };
 
       if (!validDate(from) || !validDate(to) || from > to) {
@@ -752,14 +678,11 @@ comments: details?.statistics?.commentCount
         filters: `video==${videoId}`,
       });
 
-      const response = await fetch(
-        `https://youtubeanalytics.googleapis.com/v2/reports?${params}`,
-        {
-          headers: {
-            Authorization: `Bearer ${props.googleAccessToken}`,
-          },
+      const response = await fetch(`https://youtubeanalytics.googleapis.com/v2/reports?${params}`, {
+        headers: {
+          Authorization: `Bearer ${props.googleAccessToken}`,
         },
-      );
+      });
 
       if (!response.ok) {
         const error = await response.text();
@@ -800,16 +723,15 @@ comments: details?.statistics?.commentCount
                 },
                 headers: result.columnHeaders ?? [],
                 analytics: result.rows ?? [],
-                note:
-                  'An empty analytics array means YouTube returned no report rows for this video and date range.',
+                note: 'An empty analytics array means YouTube returned no report rows for this video and date range.',
               },
               null,
-              2,
+              2
             ),
           },
         ],
       };
-    },
+    }
   );
 
   server.registerTool(
@@ -862,8 +784,7 @@ comments: details?.statistics?.commentCount
         };
       }
 
-      const formatDate = (date: Date) =>
-        date.toISOString().slice(0, 10);
+      const formatDate = (date: Date) => date.toISOString().slice(0, 10);
 
       const defaultEnd = new Date();
       defaultEnd.setUTCDate(defaultEnd.getUTCDate() - 2);
@@ -876,10 +797,7 @@ comments: details?.statistics?.commentCount
 
       const validDate = (value: string) => {
         const parsed = new Date(`${value}T00:00:00Z`);
-        return (
-          !Number.isNaN(parsed.getTime()) &&
-          parsed.toISOString().slice(0, 10) === value
-        );
+        return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
       };
 
       if (!validDate(from) || !validDate(to) || from > to) {
@@ -907,14 +825,11 @@ comments: details?.statistics?.commentCount
         maxResults: String(limit),
       });
 
-      const response = await fetch(
-        `https://youtubeanalytics.googleapis.com/v2/reports?${params}`,
-        {
-          headers: {
-            Authorization: `Bearer ${props.googleAccessToken}`,
-          },
+      const response = await fetch(`https://youtubeanalytics.googleapis.com/v2/reports?${params}`, {
+        headers: {
+          Authorization: `Bearer ${props.googleAccessToken}`,
         },
-      );
+      });
 
       if (!response.ok) {
         const error = await response.text();
@@ -934,9 +849,7 @@ comments: details?.statistics?.commentCount
         rows?: Array<Array<string | number>>;
       }>();
 
-      const headers = (result.columnHeaders ?? []).map(
-        (header) => header.name,
-      );
+      const headers = (result.columnHeaders ?? []).map((header) => header.name);
 
       const analytics = (result.rows ?? []).map((row) => {
         const item: Record<string, string | number> = {};
@@ -946,9 +859,7 @@ comments: details?.statistics?.commentCount
         return item;
       });
 
-      const videoIds = analytics
-        .map((item) => String(item.video ?? ''))
-        .filter(Boolean);
+      const videoIds = analytics.map((item) => String(item.video ?? '')).filter(Boolean);
 
       let videoDetails: Array<{
         id: string;
@@ -958,7 +869,7 @@ comments: details?.statistics?.commentCount
         videoUrl: string;
       }> = [];
 
-            if (videoIds.length > 0) {
+      if (videoIds.length > 0) {
         for (let i = 0; i < videoIds.length; i += 50) {
           const chunk = videoIds.slice(i, i + 50);
 
@@ -968,7 +879,7 @@ comments: details?.statistics?.commentCount
               headers: {
                 Authorization: `Bearer ${props.googleAccessToken}`,
               },
-            },
+            }
           );
 
           if (!detailsResponse.ok) {
@@ -1010,14 +921,12 @@ comments: details?.statistics?.commentCount
                 video.snippet?.thumbnails?.default?.url ??
                 '',
               videoUrl: `https://www.youtube.com/watch?v=${video.id}`,
-            })),
+            }))
           );
         }
       }
 
-      const detailsMap = new Map(
-        videoDetails.map((video) => [video.id, video]),
-      );
+      const detailsMap = new Map(videoDetails.map((video) => [video.id, video]));
 
       const videos = analytics.map((item) => ({
         ...item,
@@ -1054,12 +963,12 @@ comments: details?.statistics?.commentCount
                 ],
               },
               null,
-              2,
+              2
             ),
           },
         ],
       };
-    },
+    }
   );
 
   server.registerTool(
@@ -1068,11 +977,7 @@ comments: details?.statistics?.commentCount
       description:
         'Compare multiple YouTube topic ideas for the US English-speaking audience. Search recent videos, measure estimated views per day and public engagement, then rank the submitted topics using a transparent relative opportunity score. This is a research heuristic, not actual search volume or guaranteed audience demand.',
       inputSchema: {
-        topics: z
-          .array(z.string().min(2))
-          .min(1)
-          .max(5)
-          .describe('Provide 1 to 5 topic ideas to compare'),
+        topics: z.array(z.string().min(2)).min(1).max(5).describe('Provide 1 to 5 topic ideas to compare'),
         periodDays: z
           .number()
           .int()
@@ -1122,20 +1027,15 @@ comments: details?.statistics?.commentCount
             publishedAfter: publishedAfter.toISOString(),
           });
 
-          const response = await fetch(
-            `https://www.googleapis.com/youtube/v3/search?${params}`,
-            {
-              headers: {
-                Authorization: `Bearer ${props.googleAccessToken}`,
-              },
+          const response = await fetch(`https://www.googleapis.com/youtube/v3/search?${params}`, {
+            headers: {
+              Authorization: `Bearer ${props.googleAccessToken}`,
             },
-          );
+          });
 
           if (!response.ok) {
             const error = await response.text();
-            throw new Error(
-              `Search failed for "${topic}" (${response.status}): ${error}`,
-            );
+            throw new Error(`Search failed for "${topic}" (${response.status}): ${error}`);
           }
 
           const data = await response.json<{
@@ -1157,20 +1057,12 @@ comments: details?.statistics?.commentCount
 
           return {
             topic,
-            videos: (data.items ?? []).filter(
-              (item) => item.id?.videoId,
-            ),
+            videos: (data.items ?? []).filter((item) => item.id?.videoId),
           };
-        }),
+        })
       );
 
-      const allVideoIds = [
-        ...new Set(
-          searchTopics.flatMap((item) =>
-            item.videos.map((video) => video.id!.videoId!),
-          ),
-        ),
-      ];
+      const allVideoIds = [...new Set(searchTopics.flatMap((item) => item.videos.map((video) => video.id!.videoId!)))];
 
       let detailsMap = new Map<
         string,
@@ -1182,57 +1074,56 @@ comments: details?.statistics?.commentCount
         }
       >();
 
-      
-if (allVideoIds.length > 0) {
-  for (let i = 0; i < allVideoIds.length; i += 50) {
-    const chunk = allVideoIds.slice(i, i + 50);
+      if (allVideoIds.length > 0) {
+        for (let i = 0; i < allVideoIds.length; i += 50) {
+          const chunk = allVideoIds.slice(i, i + 50);
 
-    const detailsResponse = await fetch(
-      `https://www.googleapis.com/youtube/v3/videos?part=statistics,contentDetails&id=${chunk.join(',')}`,
-      {
-        headers: {
-          Authorization: `Bearer ${props.googleAccessToken}`,
-        },
-      },
-    );
+          const detailsResponse = await fetch(
+            `https://www.googleapis.com/youtube/v3/videos?part=statistics,contentDetails&id=${chunk.join(',')}`,
+            {
+              headers: {
+                Authorization: `Bearer ${props.googleAccessToken}`,
+              },
+            }
+          );
 
-    if (!detailsResponse.ok) {
-      const error = await detailsResponse.text();
-      return {
-        isError: true,
-        content: [
-          {
-            type: 'text',
-            text: `YouTube video details error (${detailsResponse.status}): ${error}`,
-          },
-        ],
-      };
-    }
+          if (!detailsResponse.ok) {
+            const error = await detailsResponse.text();
+            return {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: `YouTube video details error (${detailsResponse.status}): ${error}`,
+                },
+              ],
+            };
+          }
 
-    const detailsData = await detailsResponse.json<{
-      items?: Array<{
-        id: string;
-        statistics?: {
-          viewCount?: string;
-          likeCount?: string;
-          commentCount?: string;
-        };
-        contentDetails?: {
-          duration?: string;
-        };
-      }>;
-    }>();
+          const detailsData = await detailsResponse.json<{
+            items?: Array<{
+              id: string;
+              statistics?: {
+                viewCount?: string;
+                likeCount?: string;
+                commentCount?: string;
+              };
+              contentDetails?: {
+                duration?: string;
+              };
+            }>;
+          }>();
 
-    for (const video of detailsData.items ?? []) {
-      detailsMap.set(video.id, {
-        viewCount: video.statistics?.viewCount,
-        likeCount: video.statistics?.likeCount,
-        commentCount: video.statistics?.commentCount,
-        duration: video.contentDetails?.duration,
-      });
-    }
-  }
-}
+          for (const video of detailsData.items ?? []) {
+            detailsMap.set(video.id, {
+              viewCount: video.statistics?.viewCount,
+              likeCount: video.statistics?.likeCount,
+              commentCount: video.statistics?.commentCount,
+              duration: video.contentDetails?.duration,
+            });
+          }
+        }
+      }
 
       const now = Date.now();
 
@@ -1244,11 +1135,7 @@ if (allVideoIds.length > 0) {
 
           const publishedAt = snippet.publishedAt ?? '';
           const ageDays = publishedAt
-            ? Math.max(
-                1,
-                (now - new Date(publishedAt).getTime()) /
-                  (1000 * 60 * 60 * 24),
-              )
+            ? Math.max(1, (now - new Date(publishedAt).getTime()) / (1000 * 60 * 60 * 24))
             : 1;
 
           const views = Number(details?.viewCount ?? 0);
@@ -1266,10 +1153,7 @@ if (allVideoIds.length > 0) {
             estimatedViewsPerDay: Math.round(views / ageDays),
             likes,
             comments,
-            engagementRatePercent:
-              views > 0
-                ? Math.round(((likes + comments) / views) * 10000) / 100
-                : 0,
+            engagementRatePercent: views > 0 ? Math.round(((likes + comments) / views) * 10000) / 100 : 0,
             duration: details?.duration ?? 'Unknown',
             thumbnail:
               snippet.thumbnails?.high?.url ??
@@ -1280,69 +1164,43 @@ if (allVideoIds.length > 0) {
           };
         });
 
-        const dailyViews = analyzedVideos
-          .map((video) => video.estimatedViewsPerDay)
-          .sort((a, b) => a - b);
+        const dailyViews = analyzedVideos.map((video) => video.estimatedViewsPerDay).sort((a, b) => a - b);
 
         const middle = Math.floor(dailyViews.length / 2);
         const medianDailyViews =
           dailyViews.length === 0
             ? 0
             : dailyViews.length % 2 === 0
-              ? Math.round(
-                  (dailyViews[middle - 1] + dailyViews[middle]) / 2,
-                )
+              ? Math.round((dailyViews[middle - 1] + dailyViews[middle]) / 2)
               : dailyViews[middle];
 
         const averageEngagement =
           analyzedVideos.length > 0
-            ? analyzedVideos.reduce(
-                (sum, video) => sum + video.engagementRatePercent,
-                0,
-              ) / analyzedVideos.length
+            ? analyzedVideos.reduce((sum, video) => sum + video.engagementRatePercent, 0) / analyzedVideos.length
             : 0;
 
-        analyzedVideos.sort(
-          (a, b) =>
-            b.estimatedViewsPerDay - a.estimatedViewsPerDay,
-        );
+        analyzedVideos.sort((a, b) => b.estimatedViewsPerDay - a.estimatedViewsPerDay);
 
         return {
           topic,
           sampleSize: analyzedVideos.length,
           medianEstimatedViewsPerDay: medianDailyViews,
-          averageEngagementRatePercent:
-            Math.round(averageEngagement * 100) / 100,
+          averageEngagementRatePercent: Math.round(averageEngagement * 100) / 100,
           topVideos: analyzedVideos.slice(0, 5),
         };
       });
 
-      const maxMedian = Math.max(
-        1,
-        ...topicResults.map(
-          (item) => item.medianEstimatedViewsPerDay,
-        ),
-      );
+      const maxMedian = Math.max(1, ...topicResults.map((item) => item.medianEstimatedViewsPerDay));
 
-      const maxEngagement = Math.max(
-        0.01,
-        ...topicResults.map(
-          (item) => item.averageEngagementRatePercent,
-        ),
-      );
+      const maxEngagement = Math.max(0.01, ...topicResults.map((item) => item.averageEngagementRatePercent));
 
       const rankedTopics = topicResults
         .map((item) => {
-          const viewsScore =
-            (item.medianEstimatedViewsPerDay / maxMedian) * 75;
+          const viewsScore = (item.medianEstimatedViewsPerDay / maxMedian) * 75;
 
-          const engagementScore =
-            (item.averageEngagementRatePercent / maxEngagement) * 25;
+          const engagementScore = (item.averageEngagementRatePercent / maxEngagement) * 25;
 
-          const opportunityScore =
-            item.sampleSize > 0
-              ? Math.round(viewsScore + engagementScore)
-              : 0;
+          const opportunityScore = item.sampleSize > 0 ? Math.round(viewsScore + engagementScore) : 0;
 
           return {
             ...item,
@@ -1351,9 +1209,7 @@ if (allVideoIds.length > 0) {
               'Relative score: 75% based on median estimated views per day and 25% based on average public engagement rate. Compared only with the topics submitted in this run.',
           };
         })
-        .sort(
-          (a, b) => b.opportunityScore - a.opportunityScore,
-        );
+        .sort((a, b) => b.opportunityScore - a.opportunityScore);
 
       return {
         content: [
@@ -1369,8 +1225,7 @@ if (allVideoIds.length > 0) {
                 scoringMethod: {
                   estimatedViewsPerDay: '75%',
                   publicEngagementRate: '25%',
-                  note:
-                    'Scores are relative to the submitted topics, not absolute market opportunity scores.',
+                  note: 'Scores are relative to the submitted topics, not absolute market opportunity scores.',
                 },
                 ranking: rankedTopics,
                 limitations: [
@@ -1384,12 +1239,12 @@ if (allVideoIds.length > 0) {
                   'Use the ranking as an initial research filter. Review the actual videos, channels, storytelling angles and competition before selecting a topic.',
               },
               null,
-              2,
+              2
             ),
           },
         ],
       };
-    },
+    }
   );
 
   server.registerTool(
@@ -1403,18 +1258,9 @@ if (allVideoIds.length > 0) {
           .min(10)
           .max(2000)
           .describe('The exact opening narration or first 3–10 seconds of the video'),
-        videoTopic: z
-          .string()
-          .min(3)
-          .describe('The main subject or story of the video'),
-        format: z
-          .enum(['long', 'short'])
-          .optional()
-          .describe('Video format: long documentary or YouTube Short'),
-        targetAudience: z
-          .string()
-          .optional()
-          .describe('Intended audience; defaults to US English-speaking adults'),
+        videoTopic: z.string().min(3).describe('The main subject or story of the video'),
+        format: z.enum(['long', 'short']).optional().describe('Video format: long documentary or YouTube Short'),
+        targetAudience: z.string().optional().describe('Intended audience; defaults to US English-speaking adults'),
       },
     },
     async ({ hookText, videoTopic, format, targetAudience }) => ({
@@ -1426,8 +1272,7 @@ if (allVideoIds.length > 0) {
               tool: 'UNFADED Hook Analyzer',
               videoTopic,
               format: format ?? 'long',
-              targetAudience:
-                targetAudience ?? 'US English-speaking adults',
+              targetAudience: targetAudience ?? 'US English-speaking adults',
               submittedHook: hookText,
               analysisInstructions: [
                 'Evaluate the hook as an experienced YouTube documentary editor.',
@@ -1464,11 +1309,11 @@ if (allVideoIds.length > 0) {
               ],
             },
             null,
-            2,
+            2
           ),
         },
       ],
-    }),
+    })
   );
 
   server.registerTool(
@@ -1477,37 +1322,14 @@ if (allVideoIds.length > 0) {
       description:
         'Optimize YouTube documentary titles for UNFADED, targeting US English-speaking viewers. Evaluate curiosity, clarity, emotional impact, specificity and credibility, then generate and rank alternative titles. Editorial recommendations only; actual CTR is not available from this tool.',
       inputSchema: {
-        currentTitle: z
-          .string()
-          .min(3)
-          .max(200)
-          .describe('The current or draft YouTube title'),
-        videoTopic: z
-          .string()
-          .min(3)
-          .describe('The actual subject and central story of the video'),
-        storySummary: z
-          .string()
-          .min(10)
-          .max(3000)
-          .describe('A factual summary of what the video actually covers'),
-        format: z
-          .enum(['long', 'short'])
-          .optional()
-          .describe('Long documentary or YouTube Short'),
-        targetAudience: z
-          .string()
-          .optional()
-          .describe('Target audience; defaults to US English-speaking adults'),
+        currentTitle: z.string().min(3).max(200).describe('The current or draft YouTube title'),
+        videoTopic: z.string().min(3).describe('The actual subject and central story of the video'),
+        storySummary: z.string().min(10).max(3000).describe('A factual summary of what the video actually covers'),
+        format: z.enum(['long', 'short']).optional().describe('Long documentary or YouTube Short'),
+        targetAudience: z.string().optional().describe('Target audience; defaults to US English-speaking adults'),
       },
     },
-    async ({
-      currentTitle,
-      videoTopic,
-      storySummary,
-      format,
-      targetAudience,
-    }) => ({
+    async ({ currentTitle, videoTopic, storySummary, format, targetAudience }) => ({
       content: [
         {
           type: 'text',
@@ -1518,8 +1340,7 @@ if (allVideoIds.length > 0) {
               videoTopic,
               storySummary,
               format: format ?? 'long',
-              targetAudience:
-                targetAudience ?? 'US English-speaking adults',
+              targetAudience: targetAudience ?? 'US English-speaking adults',
               analysisInstructions: [
                 'Act as a senior YouTube title strategist for a premium documentary channel.',
                 'Evaluate the current title for curiosity, clarity, specificity, emotional impact, credibility and readability.',
@@ -1554,11 +1375,11 @@ if (allVideoIds.length > 0) {
               ],
             },
             null,
-            2,
+            2
           ),
         },
       ],
-    }),
+    })
   );
 
   server.registerTool(
@@ -1567,38 +1388,18 @@ if (allVideoIds.length > 0) {
       description:
         'Analyze a YouTube documentary thumbnail concept for UNFADED. Evaluate visual clarity, focal point, curiosity, emotional impact, text readability, contrast, title-thumbnail complementarity and documentary brand fit. This version analyzes a written visual description, not image pixels or actual CTR.',
       inputSchema: {
-        videoTopic: z
-          .string()
-          .min(3)
-          .describe('The actual subject of the video'),
-        videoTitle: z
-          .string()
-          .min(3)
-          .max(200)
-          .describe('The current or proposed YouTube title'),
+        videoTopic: z.string().min(3).describe('The actual subject of the video'),
+        videoTitle: z.string().min(3).max(200).describe('The current or proposed YouTube title'),
         thumbnailDescription: z
           .string()
           .min(10)
           .max(2000)
           .describe('Describe the thumbnail composition, subject, background, colors, objects and visual elements'),
-        thumbnailText: z
-          .string()
-          .max(80)
-          .optional()
-          .describe('Exact words appearing on the thumbnail, if any'),
-        format: z
-          .enum(['long', 'short'])
-          .optional()
-          .describe('Long documentary or YouTube Short'),
+        thumbnailText: z.string().max(80).optional().describe('Exact words appearing on the thumbnail, if any'),
+        format: z.enum(['long', 'short']).optional().describe('Long documentary or YouTube Short'),
       },
     },
-    async ({
-      videoTopic,
-      videoTitle,
-      thumbnailDescription,
-      thumbnailText,
-      format,
-    }) => ({
+    async ({ videoTopic, videoTitle, thumbnailDescription, thumbnailText, format }) => ({
       content: [
         {
           type: 'text',
@@ -1647,11 +1448,11 @@ if (allVideoIds.length > 0) {
               ],
             },
             null,
-            2,
+            2
           ),
         },
       ],
-    }),
+    })
   );
 
   server.registerTool(
@@ -1660,11 +1461,7 @@ if (allVideoIds.length > 0) {
       description:
         'Discover distinctive documentary storytelling angles for UNFADED. Analyze a topic and factual background to identify overlooked perspectives, contradictions, human stakes, hidden causes, surprising consequences and compelling narrative approaches. Editorial research guidance only; factual claims must be independently verified.',
       inputSchema: {
-        topic: z
-          .string()
-          .min(3)
-          .max(300)
-          .describe('The proposed documentary topic'),
+        topic: z.string().min(3).max(300).describe('The proposed documentary topic'),
         background: z
           .string()
           .min(20)
@@ -1675,10 +1472,7 @@ if (allVideoIds.length > 0) {
           .max(3000)
           .optional()
           .describe('Existing approaches or angles already used by competing videos, if known'),
-        format: z
-          .enum(['long', 'short'])
-          .optional()
-          .describe('Long documentary or YouTube Short'),
+        format: z.enum(['long', 'short']).optional().describe('Long documentary or YouTube Short'),
       },
     },
     async ({ topic, background, competitorAngles, format }) => ({
@@ -1727,11 +1521,11 @@ if (allVideoIds.length > 0) {
               ],
             },
             null,
-            2,
+            2
           ),
         },
       ],
-    }),
+    })
   );
 
   server.registerTool(
@@ -1740,11 +1534,7 @@ if (allVideoIds.length > 0) {
       description:
         'Research potential content gaps for the UNFADED documentary channel. Search YouTube for videos related to a niche and supplied topics, collect public video metadata, and provide evidence for Claude to identify under-covered subjects and storytelling angles. Search samples are not proof of total market coverage.',
       inputSchema: {
-        niche: z
-          .string()
-          .min(2)
-          .max(200)
-          .describe('The channel niche or broad subject area'),
+        niche: z.string().min(2).max(200).describe('The channel niche or broad subject area'),
         topics: z
           .array(z.string().min(2).max(200))
           .min(1)
@@ -1757,13 +1547,7 @@ if (allVideoIds.length > 0) {
           .max(365)
           .optional()
           .describe('Research recent videos from this many days; default 90'),
-        maxResults: z
-          .number()
-          .int()
-          .min(5)
-          .max(25)
-          .optional()
-          .describe('Videos to retrieve per topic; default 15'),
+        maxResults: z.number().int().min(5).max(25).optional().describe('Videos to retrieve per topic; default 15'),
       },
     },
     async ({ niche, topics, periodDays, maxResults }) => {
@@ -1798,20 +1582,15 @@ if (allVideoIds.length > 0) {
             publishedAfter: publishedAfter.toISOString(),
           });
 
-          const response = await fetch(
-            `https://www.googleapis.com/youtube/v3/search?${params}`,
-            {
-              headers: {
-                Authorization: `Bearer ${props.googleAccessToken}`,
-              },
+          const response = await fetch(`https://www.googleapis.com/youtube/v3/search?${params}`, {
+            headers: {
+              Authorization: `Bearer ${props.googleAccessToken}`,
             },
-          );
+          });
 
           if (!response.ok) {
             const error = await response.text();
-            throw new Error(
-              `YouTube search failed for "${topic}" (${response.status}): ${error}`,
-            );
+            throw new Error(`YouTube search failed for "${topic}" (${response.status}): ${error}`);
           }
 
           const data = await response.json<{
@@ -1834,19 +1613,13 @@ if (allVideoIds.length > 0) {
 
           return {
             topic,
-            items: (data.items ?? []).filter(
-              (item) => item.id?.videoId,
-            ),
+            items: (data.items ?? []).filter((item) => item.id?.videoId),
           };
-        }),
+        })
       );
 
       const allVideoIds = [
-        ...new Set(
-          topicSearches.flatMap((search) =>
-            search.items.map((item) => item.id!.videoId!),
-          ),
-        ),
+        ...new Set(topicSearches.flatMap((search) => search.items.map((item) => item.id!.videoId!))),
       ];
 
       const detailsMap = new Map<
@@ -1859,62 +1632,56 @@ if (allVideoIds.length > 0) {
         }
       >();
 
-      
-if (allVideoIds.length > 0) {
-  for (let i = 0; i < allVideoIds.length; i += 50) {
-    const chunk = allVideoIds.slice(i, i + 50);
+      if (allVideoIds.length > 0) {
+        for (let i = 0; i < allVideoIds.length; i += 50) {
+          const chunk = allVideoIds.slice(i, i + 50);
 
-    const detailsResponse = await fetch(
-      `https://www.googleapis.com/youtube/v3/videos?part=statistics,contentDetails&id=${chunk.join(',')}`,
-      {
-        headers: {
-          Authorization: `Bearer ${props.googleAccessToken}`,
-        },
-      },
-    );
+          const detailsResponse = await fetch(
+            `https://www.googleapis.com/youtube/v3/videos?part=statistics,contentDetails&id=${chunk.join(',')}`,
+            {
+              headers: {
+                Authorization: `Bearer ${props.googleAccessToken}`,
+              },
+            }
+          );
 
-    if (!detailsResponse.ok) {
-      const error = await detailsResponse.text();
-      return {
-        isError: true,
-        content: [
-          {
-            type: 'text',
-            text: `YouTube video details error (${detailsResponse.status}): ${error}`,
-          },
-        ],
-      };
-    }
+          if (!detailsResponse.ok) {
+            const error = await detailsResponse.text();
+            return {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: `YouTube video details error (${detailsResponse.status}): ${error}`,
+                },
+              ],
+            };
+          }
 
-    const detailsData = await detailsResponse.json<{
-      items?: Array<{
-        id: string;
-        statistics?: {
-          viewCount?: string;
-          likeCount?: string;
-          commentCount?: string;
-        };
-        contentDetails?: {
-          duration?: string;
-        };
-      }>;
-    }>();
+          const detailsData = await detailsResponse.json<{
+            items?: Array<{
+              id: string;
+              statistics?: {
+                viewCount?: string;
+                likeCount?: string;
+                commentCount?: string;
+              };
+              contentDetails?: {
+                duration?: string;
+              };
+            }>;
+          }>();
 
-    for (const video of detailsData.items ?? []) {
-      detailsMap.set(video.id, {
-        views: Number(video.statistics?.viewCount ?? 0),
-        likes: video.statistics?.likeCount
-          ? Number(video.statistics.likeCount)
-          : null,
-        comments: video.statistics?.commentCount
-          ? Number(video.statistics.commentCount)
-          : null,
-        duration: video.contentDetails?.duration ?? 'Unknown',
-      });
-    }
-  }
-}
-
+          for (const video of detailsData.items ?? []) {
+            detailsMap.set(video.id, {
+              views: Number(video.statistics?.viewCount ?? 0),
+              likes: video.statistics?.likeCount ? Number(video.statistics.likeCount) : null,
+              comments: video.statistics?.commentCount ? Number(video.statistics.commentCount) : null,
+              duration: video.contentDetails?.duration ?? 'Unknown',
+            });
+          }
+        }
+      }
 
       const now = Date.now();
 
@@ -1925,11 +1692,7 @@ if (allVideoIds.length > 0) {
           const details = detailsMap.get(id);
           const publishedAt = snippet.publishedAt ?? '';
           const ageDays = publishedAt
-            ? Math.max(
-                1,
-                (now - new Date(publishedAt).getTime()) /
-                  (1000 * 60 * 60 * 24),
-              )
+            ? Math.max(1, (now - new Date(publishedAt).getTime()) / (1000 * 60 * 60 * 24))
             : null;
           const views = details?.views ?? 0;
 
@@ -1941,8 +1704,7 @@ if (allVideoIds.length > 0) {
             publishedAt,
             description: snippet.description ?? '',
             views,
-            estimatedLifetimeViewsPerDay:
-              ageDays === null ? null : Math.round(views / ageDays),
+            estimatedLifetimeViewsPerDay: ageDays === null ? null : Math.round(views / ageDays),
             likes: details?.likes ?? null,
             comments: details?.comments ?? null,
             duration: details?.duration ?? 'Unknown',
@@ -2012,12 +1774,12 @@ if (allVideoIds.length > 0) {
                 ],
               },
               null,
-              2,
+              2
             ),
           },
         ],
       };
-    },
+    }
   );
 
   server.registerTool(
@@ -2026,10 +1788,7 @@ if (allVideoIds.length > 0) {
       description:
         'Diagnose the performance of a video owned by the authenticated UNFADED YouTube channel. Retrieve available video analytics metrics, the video duration and publish date, an estimated format with a confidence level (output format is "long", "short" or "unknown" when it cannot be determined; the optional format input accepts only "long" or "short"), and provide Claude with structured diagnostic guidance to identify possible strengths, weaknesses and next actions. Missing metrics must never be invented.',
       inputSchema: {
-        videoId: z
-          .string()
-          .min(6)
-          .describe('YouTube video ID, not the full URL'),
+        videoId: z.string().min(6).describe('YouTube video ID, not the full URL'),
         startDate: z
           .string()
           .regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -2044,7 +1803,7 @@ if (allVideoIds.length > 0) {
           .enum(['long', 'short'])
           .optional()
           .describe(
-            'Optional override: long documentary or YouTube Short. When omitted, the format is estimated from the video duration and publish date.',
+            'Optional override: long documentary or YouTube Short. When omitted, the format is estimated from the video duration and publish date.'
           ),
       },
     },
@@ -2073,8 +1832,7 @@ if (allVideoIds.length > 0) {
         };
       }
 
-      const formatDate = (date: Date) =>
-        date.toISOString().slice(0, 10);
+      const formatDate = (date: Date) => date.toISOString().slice(0, 10);
 
       const defaultEnd = new Date();
       defaultEnd.setUTCDate(defaultEnd.getUTCDate() - 2);
@@ -2087,10 +1845,7 @@ if (allVideoIds.length > 0) {
 
       const validDate = (value: string) => {
         const parsed = new Date(`${value}T00:00:00Z`);
-        return (
-          !Number.isNaN(parsed.getTime()) &&
-          parsed.toISOString().slice(0, 10) === value
-        );
+        return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
       };
 
       if (!validDate(from) || !validDate(to) || from > to) {
@@ -2126,7 +1881,7 @@ if (allVideoIds.length > 0) {
             headers: {
               Authorization: `Bearer ${props.googleAccessToken}`,
             },
-          },
+          }
         );
 
         if (detailsResponse.ok) {
@@ -2146,18 +1901,14 @@ if (allVideoIds.length > 0) {
               durationSeconds: parseIsoDurationToSeconds(duration),
             };
             if (videoDetails.durationSeconds === null) {
-              videoDetailsStatus =
-                'Video found, but its duration was missing or could not be parsed';
+              videoDetailsStatus = 'Video found, but its duration was missing or could not be parsed';
             }
           } else {
             videoDetailsStatus =
               'YouTube Data API returned no video for this ID (it may be private, deleted or the ID may be wrong)';
           }
         } else {
-          videoDetailsError = parseGoogleApiError(
-            detailsResponse.status,
-            await detailsResponse.text(),
-          );
+          videoDetailsError = parseGoogleApiError(detailsResponse.status, await detailsResponse.text());
           videoDetailsStatus = `YouTube Data API error (${detailsResponse.status})`;
         }
       } catch (error) {
@@ -2166,16 +1917,9 @@ if (allVideoIds.length > 0) {
         }`;
       }
 
-      const formatEstimate = estimateVideoFormat(
-        videoDetails?.durationSeconds ?? null,
-        videoDetails?.publishedAt,
-      );
+      const formatEstimate = estimateVideoFormat(videoDetails?.durationSeconds ?? null, videoDetails?.publishedAt);
       const resolvedFormat = format ?? formatEstimate.estimatedFormat;
-      const formatSource = format
-        ? 'user'
-        : formatEstimate.estimatedFormat === 'unknown'
-          ? 'unavailable'
-          : 'estimated';
+      const formatSource = format ? 'user' : formatEstimate.estimatedFormat === 'unknown' ? 'unavailable' : 'estimated';
 
       const baseParams = {
         ids: 'channel==MINE',
@@ -2190,14 +1934,11 @@ if (allVideoIds.length > 0) {
           'views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,likes,comments,shares,subscribersGained,subscribersLost',
       });
 
-      const coreResponse = await fetch(
-        `https://youtubeanalytics.googleapis.com/v2/reports?${coreParams}`,
-        {
-          headers: {
-            Authorization: `Bearer ${props.googleAccessToken}`,
-          },
+      const coreResponse = await fetch(`https://youtubeanalytics.googleapis.com/v2/reports?${coreParams}`, {
+        headers: {
+          Authorization: `Bearer ${props.googleAccessToken}`,
         },
-      );
+      });
 
       if (!coreResponse.ok) {
         const error = await coreResponse.text();
@@ -2217,9 +1958,7 @@ if (allVideoIds.length > 0) {
         rows?: Array<Array<string | number>>;
       }>();
 
-      const coreHeaders = (coreData.columnHeaders ?? []).map(
-        (header) => header.name,
-      );
+      const coreHeaders = (coreData.columnHeaders ?? []).map((header) => header.name);
 
       const coreRows = (coreData.rows ?? []).map((row) => {
         const item: Record<string, string | number> = {};
@@ -2230,8 +1969,7 @@ if (allVideoIds.length > 0) {
       });
 
       let impressionMetrics: Record<string, string | number> | null = null;
-      let impressionMetricsStatus =
-        'Not available or not returned by YouTube Analytics';
+      let impressionMetricsStatus = 'Not available or not returned by YouTube Analytics';
       let impressionMetricsError: GoogleApiErrorDetails | null = null;
       let impressionMetricsAlternative: string | null = null;
 
@@ -2243,14 +1981,11 @@ if (allVideoIds.length > 0) {
 
       let impressionResponse: Response | null = null;
       try {
-        impressionResponse = await fetch(
-          `https://youtubeanalytics.googleapis.com/v2/reports?${impressionParams}`,
-          {
-            headers: {
-              Authorization: `Bearer ${props.googleAccessToken}`,
-            },
+        impressionResponse = await fetch(`https://youtubeanalytics.googleapis.com/v2/reports?${impressionParams}`, {
+          headers: {
+            Authorization: `Bearer ${props.googleAccessToken}`,
           },
-        );
+        });
       } catch (error) {
         impressionMetricsStatus = `Request to YouTube Analytics failed: ${
           error instanceof Error ? error.message : String(error)
@@ -2265,9 +2000,7 @@ if (allVideoIds.length > 0) {
           rows?: Array<Array<string | number>>;
         }>();
 
-        const headers = (impressionData.columnHeaders ?? []).map(
-          (header) => header.name,
-        );
+        const headers = (impressionData.columnHeaders ?? []).map((header) => header.name);
 
         if (impressionData.rows?.[0]) {
           impressionMetrics = {};
@@ -2276,17 +2009,13 @@ if (allVideoIds.length > 0) {
           });
           impressionMetricsStatus = 'Returned by YouTube Analytics';
         } else {
-          impressionMetricsStatus =
-            'The API returned no impression metric rows for this period';
+          impressionMetricsStatus = 'The API returned no impression metric rows for this period';
         }
       } else {
-        impressionMetricsError = parseGoogleApiError(
-          impressionResponse.status,
-          await impressionResponse.text(),
-        );
+        impressionMetricsError = parseGoogleApiError(impressionResponse.status, await impressionResponse.text());
         if (isUnsupportedImpressionMetricError(impressionMetricsError)) {
           impressionMetricsStatus =
-            'Not supported: the YouTube Analytics API rejected the impression metrics for this query (see impressionMetricsError for Google\'s exact message). No impression or CTR values are reported.';
+            "Not supported: the YouTube Analytics API rejected the impression metrics for this query (see impressionMetricsError for Google's exact message). No impression or CTR values are reported.";
           impressionMetricsAlternative =
             'Recommendation only (not integrated in this tool): thumbnail impressions and impressions CTR are available through the YouTube Reporting API report channel_reach_basic_a1 (fields video_thumbnail_impressions and video_thumbnail_impressions_ctr), or in YouTube Studio. The Reporting API needs a separate integration: a reporting job must be created first, and reports are generated daily as bulk files to download, not as an on-demand query.';
         } else {
@@ -2305,9 +2034,7 @@ if (allVideoIds.length > 0) {
                 videoId,
                 format: resolvedFormat,
                 formatSource,
-                formatConfidence: format
-                  ? 'user_provided'
-                  : formatEstimate.formatConfidence,
+                formatConfidence: format ? 'user_provided' : formatEstimate.formatConfidence,
                 formatEstimate: {
                   ...formatEstimate,
                   note: `Estimated from duration and publish date only. A Short also requires a square or vertical aspect ratio, which the YouTube API does not expose; uploads before ${SHORTS_THREE_MINUTE_RULE_DATE} were limited to 60 seconds, later uploads to 180 seconds.`,
@@ -2375,12 +2102,12 @@ if (allVideoIds.length > 0) {
                 ],
               },
               null,
-              2,
+              2
             ),
           },
         ],
       };
-    },
+    }
   );
 
   // Read-only analytics: audience retention + audience/discovery breakdowns (2026-12-07).
@@ -2419,11 +2146,8 @@ const writeHandlerFor = (env: Env) =>
 
 export default new OAuthResourceServer<Env, AuthProps>({
   resourceMetadata: {
-    resource:
-      'https://unfaded-mcp-server.theunfaded12.workers.dev/mcp',
-    authorization_servers: [
-      'https://unfaded-auth-server.theunfaded12.workers.dev',
-    ],
+    resource: 'https://unfaded-mcp-server.theunfaded12.workers.dev/mcp',
+    authorization_servers: ['https://unfaded-auth-server.theunfaded12.workers.dev'],
     resource_name: 'UNFADED Channel Manager',
   },
 

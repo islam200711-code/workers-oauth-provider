@@ -1,4 +1,3 @@
-
 import {
   AuthorizationError,
   authorizationErrorRedirect,
@@ -21,11 +20,9 @@ interface GoogleProps {
   googleRefreshToken: string;
 }
 
-const ISSUER =
-  'https://unfaded-auth-server.theunfaded12.workers.dev';
+const ISSUER = 'https://unfaded-auth-server.theunfaded12.workers.dev';
 
-const MCP_RESOURCE =
-  'https://unfaded-mcp-server.theunfaded12.workers.dev/mcp';
+const MCP_RESOURCE = 'https://unfaded-mcp-server.theunfaded12.workers.dev/mcp';
 
 const GOOGLE_CALLBACK = `${ISSUER}/google/callback`;
 const ALLOWED_EMAIL = 'theunfaded12@gmail.com';
@@ -107,8 +104,7 @@ const authorizationServer = new OAuthAuthorizationServer<Env>({
       newProps: {
         ...current,
         googleAccessToken: result.access_token,
-        googleRefreshToken:
-          result.refresh_token ?? current.googleRefreshToken,
+        googleRefreshToken: result.refresh_token ?? current.googleRefreshToken,
       },
       accessTokenTTL: result.expires_in ?? 3600,
     };
@@ -117,13 +113,17 @@ const authorizationServer = new OAuthAuthorizationServer<Env>({
 
 function page(title: string, message: string, status = 400): Response {
   const safe = (value: string) =>
-    value.replace(/[&<>"']/g, (c) => ({
-      '&': '&amp;',
-      '<': '&lt;',
-      '>': '&gt;',
-      '"': '&quot;',
-      "'": '&#39;',
-    })[c] ?? c);
+    value.replace(
+      /[&<>"']/g,
+      (c) =>
+        ({
+          '&': '&amp;',
+          '<': '&lt;',
+          '>': '&gt;',
+          '"': '&quot;',
+          "'": '&#39;',
+        })[c] ?? c
+    );
 
   return new Response(
     `<!doctype html>
@@ -138,15 +138,12 @@ function page(title: string, message: string, status = 400): Response {
     {
       status,
       headers: { 'Content-Type': 'text/html; charset=utf-8' },
-    },
+    }
   );
 }
 
 async function sha256(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(value),
-  );
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
 
   return btoa(String.fromCharCode(...new Uint8Array(digest)))
     .replace(/\+/g, '-')
@@ -162,9 +159,7 @@ async function authorize(request: Request, env: Env): Promise<Response> {
     const details = await oauth.describeConsent(authRequest);
     const consent = await oauth.beginConsent(authRequest);
 
-    const scopes = details.scope
-      .map((scope) => `<li>${scope}</li>`)
-      .join('');
+    const scopes = details.scope.map((scope) => `<li>${scope}</li>`).join('');
 
     consent.headers.set('Content-Type', 'text/html; charset=utf-8');
 
@@ -191,7 +186,7 @@ async function authorize(request: Request, env: Env): Promise<Response> {
           </button>
         </form>
       </body></html>`,
-      { headers: consent.headers },
+      { headers: consent.headers }
     );
   }
 
@@ -218,17 +213,12 @@ async function authorize(request: Request, env: Env): Promise<Response> {
 
   const verifier = crypto.randomUUID() + crypto.randomUUID();
 
-  const { state, headers } = await oauth.beginUpstream(
-    approved.request,
-    {
-      data: { verifier },
-      headers: approved.headers,
-    },
-  );
+  const { state, headers } = await oauth.beginUpstream(approved.request, {
+    data: { verifier },
+    headers: approved.headers,
+  });
 
-  const googleUrl = new URL(
-    'https://accounts.google.com/o/oauth2/v2/auth',
-  );
+  const googleUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
 
   googleUrl.searchParams.set('client_id', env.GOOGLE_CLIENT_ID);
   googleUrl.searchParams.set('redirect_uri', GOOGLE_CALLBACK);
@@ -245,25 +235,15 @@ async function authorize(request: Request, env: Env): Promise<Response> {
   return new Response(null, { status: 302, headers });
 }
 
-async function googleCallback(
-  request: Request,
-  env: Env,
-): Promise<Response> {
+async function googleCallback(request: Request, env: Env): Promise<Response> {
   const oauth = authorizationServer.getOAuthApi(env);
 
-  const {
-    request: original,
-    data,
-    headers,
-  } = await oauth.finishUpstream<{ verifier: string }>(request);
+  const { request: original, data, headers } = await oauth.finishUpstream<{ verifier: string }>(request);
 
   const url = new URL(request.url);
 
   if (url.searchParams.has('error')) {
-    headers.set(
-      'Location',
-      authorizationErrorRedirect(original, 'access_denied'),
-    );
+    headers.set('Location', authorizationErrorRedirect(original, 'access_denied'));
 
     return new Response(null, { status: 302, headers });
   }
@@ -274,31 +254,25 @@ async function googleCallback(
     return page('Login failed', 'Google did not return an authorization code.');
   }
 
-  const tokenResponse = await fetch(
-    'https://oauth2.googleapis.com/token',
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: new URLSearchParams({
-        client_id: env.GOOGLE_CLIENT_ID,
-        client_secret: env.GOOGLE_CLIENT_SECRET,
-        code,
-        code_verifier: data.verifier,
-        grant_type: 'authorization_code',
-        redirect_uri: GOOGLE_CALLBACK,
-      }),
+  const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
     },
-  );
+    body: new URLSearchParams({
+      client_id: env.GOOGLE_CLIENT_ID,
+      client_secret: env.GOOGLE_CLIENT_SECRET,
+      code,
+      code_verifier: data.verifier,
+      grant_type: 'authorization_code',
+      redirect_uri: GOOGLE_CALLBACK,
+    }),
+  });
 
   if (!tokenResponse.ok) {
-  const errorDetails = await tokenResponse.text();
-  return page(
-    'Google token error',
-    `Google returned HTTP ${tokenResponse.status}: ${errorDetails}`,
-  );
-}
+    const errorDetails = await tokenResponse.text();
+    return page('Google token error', `Google returned HTTP ${tokenResponse.status}: ${errorDetails}`);
+  }
 
   const tokens = await tokenResponse.json<{
     access_token: string;
@@ -309,18 +283,15 @@ async function googleCallback(
   if (!tokens.refresh_token) {
     return page(
       'Google refresh token missing',
-      'Google did not provide a refresh token. Revoke the existing UNFADED app authorization in your Google Account and try again.',
+      'Google did not provide a refresh token. Revoke the existing UNFADED app authorization in your Google Account and try again.'
     );
   }
 
-  const userResponse = await fetch(
-    'https://openidconnect.googleapis.com/v1/userinfo',
-    {
-      headers: {
-        Authorization: `Bearer ${tokens.access_token}`,
-      },
+  const userResponse = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+    headers: {
+      Authorization: `Bearer ${tokens.access_token}`,
     },
-  );
+  });
 
   if (!userResponse.ok) {
     return page('Google login failed', 'Could not verify Google identity.');
@@ -333,15 +304,8 @@ async function googleCallback(
     name?: string;
   }>();
 
-  if (
-    !user.email_verified ||
-    user.email.toLowerCase() !== ALLOWED_EMAIL
-  ) {
-    return page(
-      'Access denied',
-      'This Google account is not authorized to access UNFADED.',
-      403,
-    );
+  if (!user.email_verified || user.email.toLowerCase() !== ALLOWED_EMAIL) {
+    return page('Access denied', 'This Google account is not authorized to access UNFADED.', 403);
   }
 
   const { redirectTo } = await oauth.completeAuthorization({
@@ -386,11 +350,7 @@ export default class AuthServer extends WorkerEntrypoint<Env> {
         return new Response(error.description, { status: 400 });
       }
 
-      return page(
-        'UNFADED authentication error',
-        'Authentication failed. Check Worker logs.',
-        500,
-      );
+      return page('UNFADED authentication error', 'Authentication failed. Check Worker logs.', 500);
     }
   }
 

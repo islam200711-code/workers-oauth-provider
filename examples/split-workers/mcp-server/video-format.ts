@@ -20,13 +20,9 @@ export interface FormatEstimate {
  * (for example PT1M5S, PT2H, P1DT3M, PT0S) into whole seconds.
  * Returns null for anything that is not a valid duration.
  */
-export function parseIsoDurationToSeconds(
-  value: string | null | undefined,
-): number | null {
+export function parseIsoDurationToSeconds(value: string | null | undefined): number | null {
   if (typeof value !== 'string') return null;
-  const match = /^P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$/.exec(
-    value.trim(),
-  );
+  const match = /^P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$/.exec(value.trim());
   if (!match) return null;
   const [, weeks, days, hours, minutes, seconds] = match;
   if (
@@ -57,7 +53,7 @@ export function parseIsoDurationToSeconds(
  */
 export function estimateVideoFormat(
   durationSeconds: number | null,
-  publishedAt: string | null | undefined,
+  publishedAt: string | null | undefined
 ): FormatEstimate {
   if (durationSeconds === null) {
     return {
@@ -77,9 +73,7 @@ export function estimateVideoFormat(
   }
 
   const publishedDate =
-    typeof publishedAt === 'string' && !Number.isNaN(Date.parse(publishedAt))
-      ? publishedAt.slice(0, 10)
-      : null;
+    typeof publishedAt === 'string' && !Number.isNaN(Date.parse(publishedAt)) ? publishedAt.slice(0, 10) : null;
 
   if (durationSeconds > SHORTS_CURRENT_MAX_SECONDS) {
     return {
@@ -133,10 +127,7 @@ export interface GoogleApiErrorDetails {
  * Parse a Google API error response body. The body returned by Google
  * never contains the caller's access token, so it is kept in full.
  */
-export function parseGoogleApiError(
-  httpStatus: number,
-  body: string,
-): GoogleApiErrorDetails {
+export function parseGoogleApiError(httpStatus: number, body: string): GoogleApiErrorDetails {
   let status: string | null = null;
   let message: string | null = null;
   let reasons: string[] = [];
@@ -163,13 +154,8 @@ export function parseGoogleApiError(
  * True when Google's error says the requested impression metrics are not
  * accepted by the YouTube Analytics API (as opposed to another query error).
  */
-export function isUnsupportedImpressionMetricError(
-  error: GoogleApiErrorDetails,
-): boolean {
+export function isUnsupportedImpressionMetricError(error: GoogleApiErrorDetails): boolean {
   if (error.httpStatus !== 400) return false;
   const text = `${error.message ?? ''} ${error.rawBody}`.toLowerCase();
-  return (
-    text.includes('impression') &&
-    /(unknown|not supported|unsupported|invalid|not valid|not a valid)/.test(text)
-  );
+  return text.includes('impression') && /(unknown|not supported|unsupported|invalid|not valid|not a valid)/.test(text);
 }

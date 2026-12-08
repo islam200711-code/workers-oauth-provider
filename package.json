@@ -50,5 +50,8 @@
   "bugs": {
     "url": "https://github.com/cloudflare/workers-oauth-provider/issues"
   },
-  "homepage": "https://github.com/cloudflare/workers-oauth-provider#readme"
+  "homepage": "https://github.com/cloudflare/workers-oauth-provider#readme",
+  "overrides": {
+    "workerd": "1.20261203.1"
+  }
 }

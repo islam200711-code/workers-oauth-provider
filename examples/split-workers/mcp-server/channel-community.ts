@@ -24,7 +24,12 @@ const out = (obj: unknown, isError = false) => ({
 
 type ApiResult = { ok: true; body: any } | { ok: false; status: number; error: unknown; endpoint: string };
 
-async function call(deps: CommunityDeps, path: string, params: Record<string, string>, init?: RequestInit): Promise<ApiResult> {
+async function call(
+  deps: CommunityDeps,
+  path: string,
+  params: Record<string, string>,
+  init?: RequestInit
+): Promise<ApiResult> {
   const endpoint = `${YT}/${path}?${new URLSearchParams(params)}`;
   const res = await deps.fetch(endpoint, {
     ...init,
@@ -32,7 +37,11 @@ async function call(deps: CommunityDeps, path: string, params: Record<string, st
   });
   const raw = await res.text();
   let body: any = raw;
-  try { body = JSON.parse(raw); } catch { /* keep raw */ }
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    /* keep raw */
+  }
   if (!res.ok) return { ok: false, status: res.status, error: body?.error ?? body, endpoint: `${YT}/${path}` };
   return { ok: true, body };
 }
@@ -87,7 +96,12 @@ export function registerCommunityTools(server: ToolServer, deps: CommunityDeps) 
       const channel = ch.body.items?.[0];
       const uploads = channel?.contentDetails?.relatedPlaylists?.uploads;
       if (!uploads) return out({ error: 'No uploads playlist returned for the authenticated channel.' }, true);
-      const pl = await pages(deps, 'playlistItems', { part: 'contentDetails,snippet,status', playlistId: uploads, maxResults: '50' }, 40);
+      const pl = await pages(
+        deps,
+        'playlistItems',
+        { part: 'contentDetails,snippet,status', playlistId: uploads, maxResults: '50' },
+        40
+      );
       if (pl.error) return out({ step: 'playlistItems.list', ...pl.error }, true);
       const ids = [...new Set(pl.items.map((i) => i.contentDetails?.videoId).filter(Boolean))] as string[];
       const videos: any[] = [];
@@ -123,8 +137,15 @@ export function registerCommunityTools(server: ToolServer, deps: CommunityDeps) 
       }));
       const unavailable = pl.items
         .filter((i) => !found.has(i.contentDetails?.videoId))
-        .map((i) => ({ videoId: i.contentDetails?.videoId, playlistTitle: i.snippet?.title, playlistItemPrivacy: i.status?.privacyStatus }));
-      const byPrivacy = rows.reduce<Record<string, number>>((a, r) => ((a[r.privacyStatus ?? 'unknown'] = (a[r.privacyStatus ?? 'unknown'] ?? 0) + 1), a), {});
+        .map((i) => ({
+          videoId: i.contentDetails?.videoId,
+          playlistTitle: i.snippet?.title,
+          playlistItemPrivacy: i.status?.privacyStatus,
+        }));
+      const byPrivacy = rows.reduce<Record<string, number>>(
+        (a, r) => ((a[r.privacyStatus ?? 'unknown'] = (a[r.privacyStatus ?? 'unknown'] ?? 0) + 1), a),
+        {}
+      );
       return out({
         tool: 'UNFADED Upload Inventory',
         channelId: channel.id,
@@ -144,7 +165,7 @@ export function registerCommunityTools(server: ToolServer, deps: CommunityDeps) 
           'Resolution, end screens, cards and Related video are not exposed by the Data API.',
         ],
       });
-    },
+    }
   );
 
   server.registerTool(
@@ -165,7 +186,10 @@ export function registerCommunityTools(server: ToolServer, deps: CommunityDeps) 
       if (!ch.ok) return out({ step: 'channels.list', ...ch }, true);
       channelId = ch.body.items?.[0]?.id;
       const params: Record<string, string> = {
-        part: 'id,snippet,replies', maxResults: '100', order, textFormat: 'plainText',
+        part: 'id,snippet,replies',
+        maxResults: '100',
+        order,
+        textFormat: 'plainText',
         ...(videoId ? { videoId } : { allThreadsRelatedToChannelId: channelId ?? '' }),
       };
       const res = await pages(deps, 'commentThreads', params, Math.ceil(maxThreads / 100));
@@ -176,7 +200,12 @@ export function registerCommunityTools(server: ToolServer, deps: CommunityDeps) 
         const total = t.snippet?.totalReplyCount ?? 0;
         let replies = (t.replies?.comments ?? []).map(mapComment);
         if (total > replies.length) {
-          const more = await pages(deps, 'comments', { part: 'id,snippet', parentId: top.id, maxResults: '100', textFormat: 'plainText' }, 10);
+          const more = await pages(
+            deps,
+            'comments',
+            { part: 'id,snippet', parentId: top.id, maxResults: '100', textFormat: 'plainText' },
+            10
+          );
           if (!more.error) replies = more.items.map(mapComment);
         }
         threads.push({
@@ -197,7 +226,7 @@ export function registerCommunityTools(server: ToolServer, deps: CommunityDeps) 
         unansweredFromViewers: threads.filter((t) => !t.isFromChannel && !t.channelHasReplied).length,
         threads,
       });
-    },
+    }
   );
 
   server.registerTool(
@@ -209,7 +238,14 @@ export function registerCommunityTools(server: ToolServer, deps: CommunityDeps) 
         parentCommentId: z.string().min(10).describe('ID of the top-level comment being answered'),
         text: z.string().min(2).max(1500).describe('Reply text, written for this specific comment'),
         policyCategory: z
-          .enum(['appreciation', 'factual_question', 'clarification', 'neutral_discussion', 'constructive_feedback', 'owner_approved'])
+          .enum([
+            'appreciation',
+            'factual_question',
+            'clarification',
+            'neutral_discussion',
+            'constructive_feedback',
+            'owner_approved',
+          ])
           .describe('Why this reply may be posted under the UNFADED community policy'),
       },
     },
@@ -226,20 +262,50 @@ export function registerCommunityTools(server: ToolServer, deps: CommunityDeps) 
       const th = await call(deps, 'commentThreads', { part: 'snippet', id: parentCommentId, textFormat: 'plainText' });
       if (!th.ok) return out({ posted: false, step: 'commentThreads.list', ...th }, true);
       const thread = th.body.items?.[0];
-      if (!thread) return out({ posted: false, error: 'Parent is not an existing top-level comment thread; nothing was posted.' }, true);
+      if (!thread)
+        return out(
+          { posted: false, error: 'Parent is not an existing top-level comment thread; nothing was posted.' },
+          true
+        );
       const owner = thread.snippet?.channelId ?? thread.snippet?.topLevelComment?.snippet?.channelId;
       if (!myChannel || owner !== myChannel)
-        return out({ posted: false, error: 'Parent comment is not on a video of the connected UNFADED channel; nothing was posted.' }, true);
+        return out(
+          {
+            posted: false,
+            error: 'Parent comment is not on a video of the connected UNFADED channel; nothing was posted.',
+          },
+          true
+        );
       // Server-side guard 2: no duplicate reply (same text already posted by the channel under this parent).
-      const existing = await pages(deps, 'comments', { part: 'snippet', parentId: parentCommentId, maxResults: '100', textFormat: 'plainText' }, 10);
+      const existing = await pages(
+        deps,
+        'comments',
+        { part: 'snippet', parentId: parentCommentId, maxResults: '100', textFormat: 'plainText' },
+        10
+      );
       if (existing.error) return out({ posted: false, step: 'comments.list', ...existing.error }, true);
       const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
-      if (existing.items.some((c) => c.snippet?.authorChannelId?.value === myChannel && norm(c.snippet?.textOriginal ?? '') === norm(reply)))
-        return out({ posted: false, error: 'Duplicate: the channel already posted this reply under this comment; nothing was posted.' }, true);
-      const r = await call(deps, 'comments', { part: 'snippet' }, {
-        method: 'POST',
-        body: JSON.stringify({ snippet: { parentId: parentCommentId, textOriginal: reply } }),
-      });
+      if (
+        existing.items.some(
+          (c) => c.snippet?.authorChannelId?.value === myChannel && norm(c.snippet?.textOriginal ?? '') === norm(reply)
+        )
+      )
+        return out(
+          {
+            posted: false,
+            error: 'Duplicate: the channel already posted this reply under this comment; nothing was posted.',
+          },
+          true
+        );
+      const r = await call(
+        deps,
+        'comments',
+        { part: 'snippet' },
+        {
+          method: 'POST',
+          body: JSON.stringify({ snippet: { parentId: parentCommentId, textOriginal: reply } }),
+        }
+      );
       if (!r.ok) return out({ posted: false, step: 'comments.insert', ...r }, true);
       return out({
         posted: true,
@@ -251,6 +317,6 @@ export function registerCommunityTools(server: ToolServer, deps: CommunityDeps) 
         videoId: thread.snippet?.videoId ?? null,
         apiResponse: r.body,
       });
-    },
+    }
   );
 }

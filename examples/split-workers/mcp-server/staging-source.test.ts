@@ -209,8 +209,15 @@ describe('inspectStagingObject', () => {
   it('refuses keys outside the manifest without calling R2', async () => {
     const { inspectStagingObject } = await import('./staging-source');
     const log: string[] = [];
-    for (const k of ['nvidia-11-days/x.jpg', '../' + TKEY, '__proto__', 'nvidia-11-days/../' + 'THUMBNAIL_1280x720.jpg'])
-      await expect(inspectStagingObject(bucket(good(), log), k, 1e8, await manifest())).rejects.toThrow(/not an approved/);
+    for (const k of [
+      'nvidia-11-days/x.jpg',
+      '../' + TKEY,
+      '__proto__',
+      'nvidia-11-days/../' + 'THUMBNAIL_1280x720.jpg',
+    ])
+      await expect(inspectStagingObject(bucket(good(), log), k, 1e8, await manifest())).rejects.toThrow(
+        /not an approved/
+      );
     expect(log).toEqual([]);
   });
   it('does not read objects over the size limit', async () => {
@@ -231,6 +238,7 @@ describe('inspectStagingObject', () => {
     const store: Record<string, Stored> = {};
     for (const [k, p] of Object.entries(files))
       store[k] = { bytes: new Uint8Array(fs.readFileSync(p)), contentType: STAGING_OBJECTS[k].contentType };
-    for (const k of [VKEY, TKEY]) expect((await inspectStagingObject(bucket(store), k, 100 * 1024 * 1024)).ok).toBe(true);
+    for (const k of [VKEY, TKEY])
+      expect((await inspectStagingObject(bucket(store), k, 100 * 1024 * 1024)).ok).toBe(true);
   });
 });

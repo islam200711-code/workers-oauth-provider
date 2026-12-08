@@ -88,18 +88,23 @@ const mockFetch = (async (input: any, init: any = {}) => {
     return json({ items: w.channels.map((c) => ({ id: c.id, snippet: { title: c.title } })) });
   if (u.pathname.endsWith('/channels') && u.searchParams.get('part') === 'contentDetails')
     return json({ items: [{ contentDetails: { relatedPlaylists: { uploads: 'UUx' } } }] });
-  if (u.pathname.endsWith('/playlistItems')) return json({ items: w.uploads.map((id) => ({ contentDetails: { videoId: id } })) });
+  if (u.pathname.endsWith('/playlistItems'))
+    return json({ items: w.uploads.map((id) => ({ contentDetails: { videoId: id } })) });
   if (u.pathname === '/youtube/v3/videos' && method === 'GET') {
     const ids = (u.searchParams.get('id') ?? '').split(',');
     return json({ items: w.videos.filter((v) => ids.includes(v.id)) });
   }
   if (u.pathname === '/youtube/v3/videos' && method === 'PUT') {
-    if (w.updateStatus !== 200) return json({ error: { message: 'bad', errors: [{ reason: 'invalid' }] } }, w.updateStatus);
+    if (w.updateStatus !== 200)
+      return json({ error: { message: 'bad', errors: [{ reason: 'invalid' }] } }, w.updateStatus);
     return json(JSON.parse(init.body));
   }
   if (u.pathname === '/upload/youtube/v3/videos' && method === 'POST') {
     inserts++;
-    return new Response(null, { status: 200, headers: { location: 'https://www.googleapis.com/upload/youtube/v3/videos?upload_id=SESSION123' } });
+    return new Response(null, {
+      status: 200,
+      headers: { location: 'https://www.googleapis.com/upload/youtube/v3/videos?upload_id=SESSION123' },
+    });
   }
   if (u.searchParams.get('upload_id') === 'SESSION123' && method === 'PUT') {
     if (headers['content-range']?.startsWith('bytes */')) {
@@ -124,7 +129,7 @@ function setup(over: Partial<WriteDeps> = {}) {
   tools.clear();
   registerWriteTools(
     { registerTool: (n, _d, h) => tools.set(n, h) },
-    { token: TOKEN, hasWriteScope: true, fetch: mockFetch, now: () => NOW, sleep: async () => {}, ...over },
+    { token: TOKEN, hasWriteScope: true, fetch: mockFetch, now: () => NOW, sleep: async () => {}, ...over }
   );
 }
 const call = async (name: string, args: any) => {
@@ -192,25 +197,44 @@ describe('helpers', () => {
     expect(await verifyConfirmation(a, 'k1', 'publish', VID, 'e2', { p: 1 }, NOW)).toMatch(/match/); // video changed (replay)
     expect(await verifyConfirmation(a, 'k1', 'publish', VID, 'e1', { p: 2 }, NOW)).toMatch(/match/);
     expect(await verifyConfirmation(a, 'k1', 'schedule', VID, 'e1', { p: 1 }, NOW)).toMatch(/match/);
-    expect(await verifyConfirmation(a, 'k1', 'publish', VID, 'e1', { p: 1 }, NOW + CONFIRM_TTL_MS + 1)).toMatch(/expired/);
+    expect(await verifyConfirmation(a, 'k1', 'publish', VID, 'e1', { p: 1 }, NOW + CONFIRM_TTL_MS + 1)).toMatch(
+      /expired/
+    );
     const forgedIat = `${NOW + 5 * 60_000}.${a.split('.')[1]}`; // extend lifetime by editing iat
     expect(await verifyConfirmation(forgedIat, 'k1', 'publish', VID, 'e1', { p: 1 }, NOW)).not.toBeNull();
     expect(await verifyConfirmation(undefined, 'k1', 'publish', VID, 'e1', { p: 1 }, NOW)).toMatch(/missing/);
   });
   it('SSRF guard blocks unsafe source URLs', () => {
     for (const bad of [
-      'http://files.example/v.mp4', 'https://127.0.0.1/v.mp4', 'https://10.0.0.5/x', 'https://169.254.169.254/latest',
-      'https://[::1]/x', 'https://[fd00::1]/x', 'https://2130706433/x', 'https://0x7f000001/x', 'https://localhost/x',
-      'https://db.internal/x', 'https://printer.local/x', 'https://user:pw@files.example/x', 'https://files.example:8443/x',
-      'https://intranet/x', 'file:///etc/passwd', 'not a url',
-    ]) expect(unsafeSourceUrl(bad), bad).not.toBeNull();
+      'http://files.example/v.mp4',
+      'https://127.0.0.1/v.mp4',
+      'https://10.0.0.5/x',
+      'https://169.254.169.254/latest',
+      'https://[::1]/x',
+      'https://[fd00::1]/x',
+      'https://2130706433/x',
+      'https://0x7f000001/x',
+      'https://localhost/x',
+      'https://db.internal/x',
+      'https://printer.local/x',
+      'https://user:pw@files.example/x',
+      'https://files.example:8443/x',
+      'https://intranet/x',
+      'file:///etc/passwd',
+      'not a url',
+    ])
+      expect(unsafeSourceUrl(bad), bad).not.toBeNull();
     expect(unsafeSourceUrl('https://files.example/v.mp4')).toBeNull();
     expect(unsafeSourceUrl('https://github.com/o/r/releases/download/v1/v.mp4')).toBeNull();
   });
   it('only Google upload sessions may receive the bearer token', () => {
-    expect(isGoogleUploadSession('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=x')).toBe(true);
+    expect(
+      isGoogleUploadSession('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=x')
+    ).toBe(true);
     expect(isGoogleUploadSession('https://evil.example/upload/youtube/v3/videos?upload_id=x')).toBe(false);
-    expect(isGoogleUploadSession('https://www.googleapis.com.evil.example/upload/youtube/v3/videos?upload_id=x')).toBe(false);
+    expect(isGoogleUploadSession('https://www.googleapis.com.evil.example/upload/youtube/v3/videos?upload_id=x')).toBe(
+      false
+    );
     expect(isGoogleUploadSession('http://www.googleapis.com/upload/youtube/v3/videos?upload_id=x')).toBe(false);
   });
 });
@@ -219,7 +243,13 @@ describe('helpers', () => {
 describe('scope gate', () => {
   it('write tools refuse without mcp:write; status still works', async () => {
     setup({ hasWriteScope: false });
-    for (const t of ['unfaded_upload_video', 'unfaded_set_thumbnail', 'unfaded_update_video_metadata', 'unfaded_schedule_video', 'unfaded_publish_video']) {
+    for (const t of [
+      'unfaded_upload_video',
+      'unfaded_set_thumbnail',
+      'unfaded_update_video_metadata',
+      'unfaded_schedule_video',
+      'unfaded_publish_video',
+    ]) {
       const r = await call(t, { video_id: VID, mode: 'preview', ...UPLOAD });
       expect(r.isError).toBe(true);
       expect(r.data.error).toMatch(/mcp:write/);
@@ -237,7 +267,11 @@ describe('unfaded_upload_video', () => {
     expect(r.data).toMatchObject({ uploaded: true, videoId: 'NEWVIDEO123', privacyStatus: 'private' });
     const init = calls.find((c) => c.url.includes('uploadType=resumable'))!;
     const meta = JSON.parse(init.body as string);
-    expect(meta.status).toEqual({ privacyStatus: 'private', selfDeclaredMadeForKids: false, containsSyntheticMedia: true });
+    expect(meta.status).toEqual({
+      privacyStatus: 'private',
+      selfDeclaredMadeForKids: false,
+      containsSyntheticMedia: true,
+    });
     expect(meta.snippet.tags).toContain('unfaded-idem-nv-11-days-v1');
     expect(init.headers['x-upload-content-length']).toBe(String(MP4.byteLength));
     expect(inserts).toBe(1);
@@ -294,7 +328,8 @@ describe('unfaded_upload_video', () => {
     const orig = mockFetch;
     // committed is set to 8 by the 503 branch; force 404 on probe
     const f = (async (i: any, init: any) => {
-      if (String(i).includes('upload_id') && init?.headers?.['Content-Range']?.startsWith('bytes */')) return new Response(null, { status: 404 });
+      if (String(i).includes('upload_id') && init?.headers?.['Content-Range']?.startsWith('bytes */'))
+        return new Response(null, { status: 404 });
       return orig(i, init);
     }) as typeof fetch;
     setup({ fetch: f });
@@ -312,7 +347,9 @@ describe('unfaded_upload_video', () => {
   it('rejects non-video source, bad URL, failed download, checksum mismatch', async () => {
     w.source = JPG;
     expect((await call('unfaded_upload_video', UPLOAD)).data.error).toMatch(/video container/);
-    expect((await call('unfaded_upload_video', { ...UPLOAD, source_url: 'http://files.example/v.mp4' })).data.error).toMatch(/https/);
+    expect(
+      (await call('unfaded_upload_video', { ...UPLOAD, source_url: 'http://files.example/v.mp4' })).data.error
+    ).toMatch(/https/);
     w.source = null;
     expect((await call('unfaded_upload_video', UPLOAD)).data.error).toMatch(/download failed/);
     w.source = MP4;
@@ -358,9 +395,25 @@ describe('unfaded_update_video_metadata', () => {
     const p = await call('unfaded_update_video_metadata', { video_id: VID, mode: 'preview', title: 'New title' });
     expect(p.data.diff.title).toEqual({ from: video().snippet.title, to: 'New title' });
     expect(calls.some((c) => c.method === 'PUT')).toBe(false);
-    expect((await call('unfaded_update_video_metadata', { video_id: VID, mode: 'execute', title: 'New title' })).isError).toBe(true);
-    expect((await call('unfaded_update_video_metadata', { video_id: VID, mode: 'execute', title: 'Other', confirmation_token: p.data.confirmation_token })).isError).toBe(true);
-    const e = await call('unfaded_update_video_metadata', { video_id: VID, mode: 'execute', title: 'New title', confirmation_token: p.data.confirmation_token });
+    expect(
+      (await call('unfaded_update_video_metadata', { video_id: VID, mode: 'execute', title: 'New title' })).isError
+    ).toBe(true);
+    expect(
+      (
+        await call('unfaded_update_video_metadata', {
+          video_id: VID,
+          mode: 'execute',
+          title: 'Other',
+          confirmation_token: p.data.confirmation_token,
+        })
+      ).isError
+    ).toBe(true);
+    const e = await call('unfaded_update_video_metadata', {
+      video_id: VID,
+      mode: 'execute',
+      title: 'New title',
+      confirmation_token: p.data.confirmation_token,
+    });
     expect(e.data.updated).toBe(true);
     const put = calls.find((c) => c.method === 'PUT')!;
     const body = JSON.parse(put.body as string);
@@ -371,19 +424,41 @@ describe('unfaded_update_video_metadata', () => {
   it('stale token after the video changed is rejected', async () => {
     const p = await call('unfaded_update_video_metadata', { video_id: VID, mode: 'preview', title: 'X' });
     w.videos = [video({ etag: 'etag-2' })];
-    expect((await call('unfaded_update_video_metadata', { video_id: VID, mode: 'execute', title: 'X', confirmation_token: p.data.confirmation_token })).isError).toBe(true);
+    expect(
+      (
+        await call('unfaded_update_video_metadata', {
+          video_id: VID,
+          mode: 'execute',
+          title: 'X',
+          confirmation_token: p.data.confirmation_token,
+        })
+      ).isError
+    ).toBe(true);
   });
   it('refuses to drop attribution text', async () => {
-    const r = await call('unfaded_update_video_metadata', { video_id: VID, mode: 'preview', description: 'Short new text' });
+    const r = await call('unfaded_update_video_metadata', {
+      video_id: VID,
+      mode: 'preview',
+      description: 'Short new text',
+    });
     expect(r.data.missingLines[0]).toMatch(/CC BY 4.0/);
   });
   it('keeps the idempotency tag and full status when changing disclosure', async () => {
     const args = { video_id: VID, tags: ['a'], contains_synthetic_media: false };
     const p = await call('unfaded_update_video_metadata', { ...args, mode: 'preview' });
-    await call('unfaded_update_video_metadata', { ...args, mode: 'execute', confirmation_token: p.data.confirmation_token });
+    await call('unfaded_update_video_metadata', {
+      ...args,
+      mode: 'execute',
+      confirmation_token: p.data.confirmation_token,
+    });
     const body = JSON.parse(calls.find((c) => c.method === 'PUT')!.body as string);
     expect(body.snippet.tags).toEqual(['a', 'unfaded-idem-nv-11-days']);
-    expect(body.status).toMatchObject({ privacyStatus: 'unlisted', containsSyntheticMedia: false, selfDeclaredMadeForKids: false, embeddable: true });
+    expect(body.status).toMatchObject({
+      privacyStatus: 'unlisted',
+      containsSyntheticMedia: false,
+      selfDeclaredMadeForKids: false,
+      embeddable: true,
+    });
   });
 });
 
@@ -391,8 +466,12 @@ describe('unfaded_update_video_metadata', () => {
 describe('unfaded_schedule_video', () => {
   const S = { video_id: VID, publish_at_local: '2026-12-10T18:00', timezone: 'Africa/Cairo' };
   it('rejects past and too-soon times', async () => {
-    expect((await call('unfaded_schedule_video', { ...S, publish_at_local: '2026-12-01T18:00', mode: 'preview' })).data.error).toMatch(/past/);
-    expect((await call('unfaded_schedule_video', { ...S, publish_at_local: '2026-12-04T14:05', mode: 'preview' })).data.error).toMatch(/15 minutes/);
+    expect(
+      (await call('unfaded_schedule_video', { ...S, publish_at_local: '2026-12-01T18:00', mode: 'preview' })).data.error
+    ).toMatch(/past/);
+    expect(
+      (await call('unfaded_schedule_video', { ...S, publish_at_local: '2026-12-04T14:05', mode: 'preview' })).data.error
+    ).toMatch(/15 minutes/);
   });
   it('preview explains the private+publishAt mechanism; execute writes it', async () => {
     const p = await call('unfaded_schedule_video', { ...S, mode: 'preview' });
@@ -400,16 +479,35 @@ describe('unfaded_schedule_video', () => {
     expect(p.data.willBecomePublicAt.utc).toBe('2026-12-10T16:00:00Z');
     expect(calls.some((c) => c.method === 'PUT')).toBe(false);
     expect((await call('unfaded_schedule_video', { ...S, mode: 'execute' })).isError).toBe(true);
-    const e = await call('unfaded_schedule_video', { ...S, mode: 'execute', confirmation_token: p.data.confirmation_token });
+    const e = await call('unfaded_schedule_video', {
+      ...S,
+      mode: 'execute',
+      confirmation_token: p.data.confirmation_token,
+    });
     expect(e.data.scheduled).toBe(true);
     const body = JSON.parse(calls.find((c) => c.method === 'PUT')!.body as string);
-    expect(body.status).toMatchObject({ privacyStatus: 'private', publishAt: '2026-12-10T16:00:00Z', embeddable: true, publicStatsViewable: true, license: 'youtube' });
+    expect(body.status).toMatchObject({
+      privacyStatus: 'private',
+      publishAt: '2026-12-10T16:00:00Z',
+      embeddable: true,
+      publicStatsViewable: true,
+      license: 'youtube',
+    });
     // Not returned by videos.list -> omitted -> preserved by videos.update (never reset).
     expect('containsSyntheticMedia' in body.status).toBe(false);
   });
   it('token is bound to the exact time', async () => {
     const p = await call('unfaded_schedule_video', { ...S, mode: 'preview' });
-    expect((await call('unfaded_schedule_video', { ...S, publish_at_local: '2026-12-11T18:00', mode: 'execute', confirmation_token: p.data.confirmation_token })).isError).toBe(true);
+    expect(
+      (
+        await call('unfaded_schedule_video', {
+          ...S,
+          publish_at_local: '2026-12-11T18:00',
+          mode: 'execute',
+          confirmation_token: p.data.confirmation_token,
+        })
+      ).isError
+    ).toBe(true);
   });
 });
 
@@ -417,24 +515,50 @@ describe('unfaded_schedule_video', () => {
 describe('unfaded_publish_video', () => {
   it('preview shows title, description, thumbnail, visibility, channel and writes nothing', async () => {
     const p = await call('unfaded_publish_video', { video_id: VID, mode: 'preview' });
-    expect(p.data).toMatchObject({ preview: true, targetChannel: 'UNFADED', currentVisibility: 'unlisted', targetVisibility: 'public', thumbnail: 'https://i.ytimg.com/vi/x/hq.jpg' });
+    expect(p.data).toMatchObject({
+      preview: true,
+      targetChannel: 'UNFADED',
+      currentVisibility: 'unlisted',
+      targetVisibility: 'public',
+      thumbnail: 'https://i.ytimg.com/vi/x/hq.jpg',
+    });
     expect(p.data.description).toMatch(/CC BY 4.0/);
     expect(calls.some((c) => c.method === 'PUT')).toBe(false);
   });
   it('execute without/with wrong token is refused; correct token publishes', async () => {
     expect((await call('unfaded_publish_video', { video_id: VID, mode: 'execute' })).isError).toBe(true);
-    expect((await call('unfaded_publish_video', { video_id: VID, mode: 'execute', confirmation_token: 'x'.repeat(32) })).isError).toBe(true);
+    expect(
+      (await call('unfaded_publish_video', { video_id: VID, mode: 'execute', confirmation_token: 'x'.repeat(32) }))
+        .isError
+    ).toBe(true);
     expect(calls.some((c) => c.method === 'PUT')).toBe(false);
     const p = await call('unfaded_publish_video', { video_id: VID, mode: 'preview' });
-    const e = await call('unfaded_publish_video', { video_id: VID, mode: 'execute', confirmation_token: p.data.confirmation_token });
+    const e = await call('unfaded_publish_video', {
+      video_id: VID,
+      mode: 'execute',
+      confirmation_token: p.data.confirmation_token,
+    });
     expect(e.data.published).toBe(true);
     const body = JSON.parse(calls.find((c) => c.method === 'PUT')!.body as string);
     expect(body.status.privacyStatus).toBe('public');
     expect(body.status.publishAt).toBeUndefined();
   });
   it('a schedule/metadata token cannot be reused to publish', async () => {
-    const s = await call('unfaded_schedule_video', { video_id: VID, publish_at_local: '2026-12-10T18:00', timezone: 'Africa/Cairo', mode: 'preview' });
-    expect((await call('unfaded_publish_video', { video_id: VID, mode: 'execute', confirmation_token: s.data.confirmation_token })).isError).toBe(true);
+    const s = await call('unfaded_schedule_video', {
+      video_id: VID,
+      publish_at_local: '2026-12-10T18:00',
+      timezone: 'Africa/Cairo',
+      mode: 'preview',
+    });
+    expect(
+      (
+        await call('unfaded_publish_video', {
+          video_id: VID,
+          mode: 'execute',
+          confirmation_token: s.data.confirmation_token,
+        })
+      ).isError
+    ).toBe(true);
   });
   it('refuses unprocessed videos and other channels', async () => {
     w.videos = [video({ status: { uploadStatus: 'uploaded' } })];
@@ -447,9 +571,23 @@ describe('unfaded_publish_video', () => {
 // ---------------- status ----------------
 describe('unfaded_upload_status', () => {
   it('returns progress, privacy and watch URL', async () => {
-    w.videos = [video({ status: { uploadStatus: 'uploaded' }, processingDetails: { processingStatus: 'processing', processingProgress: { partsTotal: '200', partsProcessed: '50', timeLeftMs: '60000' } } })];
+    w.videos = [
+      video({
+        status: { uploadStatus: 'uploaded' },
+        processingDetails: {
+          processingStatus: 'processing',
+          processingProgress: { partsTotal: '200', partsProcessed: '50', timeLeftMs: '60000' },
+        },
+      }),
+    ];
     const r = await call('unfaded_upload_status', { video_id: VID });
-    expect(r.data).toMatchObject({ uploadStatus: 'uploaded', processingStatus: 'processing', processingPercent: 25, privacyStatus: 'unlisted', watchUrl: `https://www.youtube.com/watch?v=${VID}` });
+    expect(r.data).toMatchObject({
+      uploadStatus: 'uploaded',
+      processingStatus: 'processing',
+      processingPercent: 25,
+      privacyStatus: 'unlisted',
+      watchUrl: `https://www.youtube.com/watch?v=${VID}`,
+    });
     expect(calls.every((c) => c.method === 'GET')).toBe(true);
   });
   it('rejects malformed IDs', async () => {
@@ -480,24 +618,36 @@ describe('source fetching', () => {
   const T = { video_id: VID, source_url: 'https://files.example/t.jpg' };
 
   it('validates every redirect hop and never follows to private targets', async () => {
-    setup({ fetch: route((u, init) => {
-      if (u === 'https://files.example/t.jpg') { expect(init.redirect).toBe('manual'); return new Response(null, { status: 302, headers: { location: 'https://169.254.169.254/latest/meta-data' } }); }
-      if (u.includes('169.254')) throw new Error('must not be fetched');
-      return undefined;
-    }) });
+    setup({
+      fetch: route((u, init) => {
+        if (u === 'https://files.example/t.jpg') {
+          expect(init.redirect).toBe('manual');
+          return new Response(null, { status: 302, headers: { location: 'https://169.254.169.254/latest/meta-data' } });
+        }
+        if (u.includes('169.254')) throw new Error('must not be fetched');
+        return undefined;
+      }),
+    });
     const r = await call('unfaded_set_thumbnail', T);
     expect(r.data.error).toMatch(/Redirect rejected/);
   });
   it('follows a safe redirect and caps redirect count', async () => {
     let n = 0;
-    setup({ fetch: route((u) => {
-      if (u.startsWith('https://files.example/loop')) return new Response(null, { status: 302, headers: { location: `https://files.example/loop${++n}` } });
-      if (u === 'https://files.example/t.jpg') return new Response(null, { status: 301, headers: { location: '/final.jpg' } });
-      if (u === 'https://files.example/final.jpg') return new Response(JPG, { headers: { 'content-type': 'image/jpeg' } });
-      return undefined;
-    }) });
+    setup({
+      fetch: route((u) => {
+        if (u.startsWith('https://files.example/loop'))
+          return new Response(null, { status: 302, headers: { location: `https://files.example/loop${++n}` } });
+        if (u === 'https://files.example/t.jpg')
+          return new Response(null, { status: 301, headers: { location: '/final.jpg' } });
+        if (u === 'https://files.example/final.jpg')
+          return new Response(JPG, { headers: { 'content-type': 'image/jpeg' } });
+        return undefined;
+      }),
+    });
     expect((await call('unfaded_set_thumbnail', T)).data.thumbnailSet).toBe(true);
-    expect((await call('unfaded_set_thumbnail', { ...T, source_url: 'https://files.example/loop' })).data.error).toMatch(/Too many redirects/);
+    expect(
+      (await call('unfaded_set_thumbnail', { ...T, source_url: 'https://files.example/loop' })).data.error
+    ).toMatch(/Too many redirects/);
   });
   it('never sends the Google token to the source host', async () => {
     w.source = JPG;
@@ -507,18 +657,50 @@ describe('source fetching', () => {
     for (const c of src) expect(JSON.stringify(c.headers)).not.toContain(TOKEN);
   });
   it('enforces the size cap while streaming, even without Content-Length', async () => {
-    const big = new Uint8Array(3 * 1024 * 1024); big.set(JPG);
-    setup({ fetch: route((u) => u.startsWith('https://files.example') ? new Response(new ReadableStream({ start(c) { c.enqueue(big); c.close(); } })) : undefined) });
+    const big = new Uint8Array(3 * 1024 * 1024);
+    big.set(JPG);
+    setup({
+      fetch: route((u) =>
+        u.startsWith('https://files.example')
+          ? new Response(
+              new ReadableStream({
+                start(c) {
+                  c.enqueue(big);
+                  c.close();
+                },
+              })
+            )
+          : undefined
+      ),
+    });
     expect((await call('unfaded_set_thumbnail', T)).data.error).toMatch(/exceeds/);
-    setup({ fetch: route((u) => u.startsWith('https://files.example') ? new Response(JPG, { headers: { 'content-length': String(10 * 1024 * 1024) } }) : undefined) });
+    setup({
+      fetch: route((u) =>
+        u.startsWith('https://files.example')
+          ? new Response(JPG, { headers: { 'content-length': String(10 * 1024 * 1024) } })
+          : undefined
+      ),
+    });
     expect((await call('unfaded_set_thumbnail', T)).data.error).toMatch(/limit/);
   });
   it('rejects HTML/JSON error pages served with 200', async () => {
-    setup({ fetch: route((u) => u.startsWith('https://files.example') ? new Response('<html>login</html>', { headers: { 'content-type': 'text/html' } }) : undefined) });
+    setup({
+      fetch: route((u) =>
+        u.startsWith('https://files.example')
+          ? new Response('<html>login</html>', { headers: { 'content-type': 'text/html' } })
+          : undefined
+      ),
+    });
     expect((await call('unfaded_set_thumbnail', T)).data.error).toMatch(/not a media file/);
   });
   it('refuses a non-Google upload session location', async () => {
-    setup({ fetch: route((u, init) => (u.includes('uploadType=resumable') && init.method === 'POST') ? new Response(null, { status: 200, headers: { location: 'https://evil.example/upload?upload_id=1' } }) : undefined) });
+    setup({
+      fetch: route((u, init) =>
+        u.includes('uploadType=resumable') && init.method === 'POST'
+          ? new Response(null, { status: 200, headers: { location: 'https://evil.example/upload?upload_id=1' } })
+          : undefined
+      ),
+    });
     const r = await call('unfaded_upload_video', UPLOAD);
     expect(r.data.error).toMatch(/valid upload session/);
     expect(calls.some((c) => c.url.includes('evil.example'))).toBe(false);
@@ -526,7 +708,15 @@ describe('source fetching', () => {
   it('expired confirmation token is refused at execute', async () => {
     const p = await call('unfaded_publish_video', { video_id: VID, mode: 'preview' });
     setup({ now: () => NOW + CONFIRM_TTL_MS + 1000 });
-    expect((await call('unfaded_publish_video', { video_id: VID, mode: 'execute', confirmation_token: p.data.confirmation_token })).data.error).toMatch(/expired/);
+    expect(
+      (
+        await call('unfaded_publish_video', {
+          video_id: VID,
+          mode: 'execute',
+          confirmation_token: p.data.confirmation_token,
+        })
+      ).data.error
+    ).toMatch(/expired/);
     expect(calls.some((c) => c.method === 'PUT')).toBe(false);
   });
 });
@@ -535,14 +725,25 @@ describe('source fetching', () => {
 class MemKv implements KvLike {
   m = new Map<string, string>();
   puts: Array<{ k: string; ttl?: number }> = [];
-  async get(k: string) { return this.m.get(k) ?? null; }
-  async put(k: string, v: string, o?: { expirationTtl?: number }) { this.puts.push({ k, ttl: o?.expirationTtl }); this.m.set(k, v); }
-  async delete(k: string) { this.m.delete(k); }
+  async get(k: string) {
+    return this.m.get(k) ?? null;
+  }
+  async put(k: string, v: string, o?: { expirationTtl?: number }) {
+    this.puts.push({ k, ttl: o?.expirationTtl });
+    this.m.set(k, v);
+  }
+  async delete(k: string) {
+    this.m.delete(k);
+  }
 }
 
 describe('upload idempotency', () => {
   it('concurrent identical requests create exactly one video (in-isolate lock, no KV)', async () => {
-    const [r1, r2, r3] = await Promise.all([call('unfaded_upload_video', UPLOAD), call('unfaded_upload_video', UPLOAD), call('unfaded_upload_video', UPLOAD)]);
+    const [r1, r2, r3] = await Promise.all([
+      call('unfaded_upload_video', UPLOAD),
+      call('unfaded_upload_video', UPLOAD),
+      call('unfaded_upload_video', UPLOAD),
+    ]);
     expect(inserts).toBe(1);
     const okCount = [r1, r2, r3].filter((r) => r.data.uploaded).length;
     expect(okCount).toBe(1);
@@ -582,7 +783,12 @@ describe('upload idempotency', () => {
   it('a racing writer that wins the KV read-back makes this request back off', async () => {
     const kv = new MemKv();
     const key = `idem:${CH}:nv-11-days-v1`;
-    setup({ kv, sleep: async () => { kv.m.set(key, JSON.stringify({ state: 'in_progress', owner: 'rival', at: NOW })); } });
+    setup({
+      kv,
+      sleep: async () => {
+        kv.m.set(key, JSON.stringify({ state: 'in_progress', owner: 'rival', at: NOW }));
+      },
+    });
     const r = await call('unfaded_upload_video', UPLOAD);
     expect(r.data.retryable).toBe(true);
     expect(inserts).toBe(0);
@@ -608,7 +814,10 @@ describe('upload idempotency', () => {
   });
   it('keys are scoped per channel', async () => {
     const kv = new MemKv();
-    kv.m.set(`idem:${OTHER}:nv-11-days-v1`, JSON.stringify({ state: 'done', owner: 'x', at: NOW, videoId: 'OTHERVID123' }));
+    kv.m.set(
+      `idem:${OTHER}:nv-11-days-v1`,
+      JSON.stringify({ state: 'done', owner: 'x', at: NOW, videoId: 'OTHERVID123' })
+    );
     setup({ kv });
     expect((await call('unfaded_upload_video', UPLOAD)).data.videoId).toBe('NEWVIDEO123');
   });
@@ -617,8 +826,16 @@ describe('upload idempotency', () => {
 // ---------------- more SSRF: DNS tricks + redirects ----------------
 describe('SSRF: DNS and redirect scenarios', () => {
   it('rejects IP spellings and local names', () => {
-    for (const bad of ['https://127.1/x', 'https://0177.0.0.1/x', 'https://[::ffff:127.0.0.1]/x', 'https://LOCALHOST./x', 'https://foo.localhost/x',
-      'https://metadata.google.internal/x', 'https://router.lan/x', 'https://1.0.0.10.in-addr.arpa/x'])
+    for (const bad of [
+      'https://127.1/x',
+      'https://0177.0.0.1/x',
+      'https://[::ffff:127.0.0.1]/x',
+      'https://LOCALHOST./x',
+      'https://foo.localhost/x',
+      'https://metadata.google.internal/x',
+      'https://router.lan/x',
+      'https://1.0.0.10.in-addr.arpa/x',
+    ])
       expect(unsafeSourceUrl(bad), bad).not.toBeNull();
   });
   it('public names that resolve to private IPs (e.g. *.nip.io) pass the syntax check; the runtime flag blocks them', async () => {
@@ -648,7 +865,12 @@ describe('SSRF: DNS and redirect scenarios', () => {
     ['non-http scheme', 'file:///etc/passwd'],
   ])('blocks redirect to %s', async (_n, loc) => {
     const seen: string[] = [];
-    setup({ fetch: route((u) => { seen.push(u); return u === T.source_url ? new Response(null, { status: 302, headers: { location: loc } }) : undefined; }) });
+    setup({
+      fetch: route((u) => {
+        seen.push(u);
+        return u === T.source_url ? new Response(null, { status: 302, headers: { location: loc } }) : undefined;
+      }),
+    });
     expect((await call('unfaded_set_thumbnail', T)).data.error).toMatch(/Redirect rejected/);
     expect(seen.filter((u) => !u.includes('googleapis'))).toEqual([T.source_url]);
   });
@@ -666,7 +888,13 @@ describe('R2 staging source', () => {
     get: async (k: string) => {
       getLog.push(k);
       const o = stored[k];
-      return o ? { size: o.bytes.byteLength, httpMetadata: { contentType: o.ct }, arrayBuffer: async () => o.bytes.slice().buffer } : null;
+      return o
+        ? {
+            size: o.bytes.byteLength,
+            httpMetadata: { contentType: o.ct },
+            arrayBuffer: async () => o.bytes.slice().buffer,
+          }
+        : null;
     },
   };
   let manifest: Record<string, any>;
@@ -699,16 +927,22 @@ describe('R2 staging source', () => {
 
   it('rejects unknown keys, traversal and cross-use; nothing is inserted', async () => {
     for (const k of ['nvidia-11-days/x.mp4', 'nvidia-11-days/../x.mp4', `../${VKEY}`, TKEY])
-      expect((await call('unfaded_upload_video', { ...BASE, source_object_key: k })).data.error).toMatch(/not an approved/);
+      expect((await call('unfaded_upload_video', { ...BASE, source_object_key: k })).data.error).toMatch(
+        /not an approved/
+      );
     for (const k of [VKEY, 'nvidia-11-days/../THUMBNAIL_1280x720.jpg'])
-      expect((await call('unfaded_set_thumbnail', { video_id: VID, source_object_key: k })).data.error).toMatch(/not an approved/);
+      expect((await call('unfaded_set_thumbnail', { video_id: VID, source_object_key: k })).data.error).toMatch(
+        /not an approved/
+      );
     expect(getLog).toEqual([]);
     expect(inserts).toBe(0);
   });
 
   it('requires exactly one source', async () => {
     expect((await call('unfaded_upload_video', { ...BASE })).data.error).toMatch(/exactly one/);
-    expect((await call('unfaded_upload_video', { ...UPLOAD, source_object_key: VKEY })).data.error).toMatch(/exactly one/);
+    expect((await call('unfaded_upload_video', { ...UPLOAD, source_object_key: VKEY })).data.error).toMatch(
+      /exactly one/
+    );
     expect((await call('unfaded_set_thumbnail', { video_id: VID })).data.error).toMatch(/exactly one/);
     expect(inserts).toBe(0);
   });
@@ -717,27 +951,40 @@ describe('R2 staging source', () => {
     delete stored[VKEY];
     expect((await call('unfaded_upload_video', { ...BASE, source_object_key: VKEY })).data.error).toMatch(/not found/);
     stored[VKEY] = { bytes: MP4.slice(0, 12), ct: 'video/mp4' };
-    expect((await call('unfaded_upload_video', { ...BASE, source_object_key: VKEY })).data.error).toMatch(/size mismatch/);
+    expect((await call('unfaded_upload_video', { ...BASE, source_object_key: VKEY })).data.error).toMatch(
+      /size mismatch/
+    );
     stored[VKEY] = { bytes: MP4, ct: 'text/plain' };
-    expect((await call('unfaded_upload_video', { ...BASE, source_object_key: VKEY })).data.error).toMatch(/content type/);
-    const t = new Uint8Array(MP4); t[19] = 0;
+    expect((await call('unfaded_upload_video', { ...BASE, source_object_key: VKEY })).data.error).toMatch(
+      /content type/
+    );
+    const t = new Uint8Array(MP4);
+    t[19] = 0;
     stored[VKEY] = { bytes: t, ct: 'video/mp4' };
-    expect((await call('unfaded_upload_video', { ...BASE, source_object_key: VKEY })).data.error).toMatch(/sha256 mismatch/);
+    expect((await call('unfaded_upload_video', { ...BASE, source_object_key: VKEY })).data.error).toMatch(
+      /sha256 mismatch/
+    );
     stored[VKEY] = { bytes: MP4, ct: 'video/mp4' };
-    expect((await call('unfaded_upload_video', { ...BASE, source_object_key: VKEY, sha256: 'a'.repeat(64) })).data.error).toMatch(/does not match the approved/);
+    expect(
+      (await call('unfaded_upload_video', { ...BASE, source_object_key: VKEY, sha256: 'a'.repeat(64) })).data.error
+    ).toMatch(/does not match the approved/);
     expect(inserts).toBe(0);
   });
 
   it('still requires mcp:write for the R2 source', async () => {
     setup({ staging, stagingManifest: manifest, hasWriteScope: false });
     expect((await call('unfaded_upload_video', { ...BASE, source_object_key: VKEY })).data.error).toMatch(/mcp:write/);
-    expect((await call('unfaded_set_thumbnail', { video_id: VID, source_object_key: TKEY })).data.error).toMatch(/mcp:write/);
+    expect((await call('unfaded_set_thumbnail', { video_id: VID, source_object_key: TKEY })).data.error).toMatch(
+      /mcp:write/
+    );
     expect(getLog).toEqual([]);
   });
 
   it('reports a missing binding cleanly', async () => {
     setup({ stagingManifest: manifest });
-    expect((await call('unfaded_upload_video', { ...BASE, source_object_key: VKEY })).data.error).toMatch(/binding is not configured/);
+    expect((await call('unfaded_upload_video', { ...BASE, source_object_key: VKEY })).data.error).toMatch(
+      /binding is not configured/
+    );
     expect(inserts).toBe(0);
   });
 });
