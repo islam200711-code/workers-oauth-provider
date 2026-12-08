@@ -80,15 +80,41 @@ describe('unfaded_reply_to_comment', () => {
     expect(r.isError).toBe(true);
     expect(calls).toHaveLength(0);
   });
-  it('posts one comments.insert with the parent ID and reports the new ID', async () => {
-    const { tools, calls } = harness((_u, init) => {
-      expect(init?.method).toBe('POST');
-      expect(JSON.parse(String(init?.body))).toEqual({ snippet: { parentId: 'Ugx123456789', textOriginal: 'Good question.' } });
-      return json({ id: 'Ugx123456789.NEW', snippet: { textOriginal: 'Good question.' } });
-    }, true);
-    const r = parse(await tools.get('unfaded_reply_to_comment')({ parentCommentId: 'Ugx123456789', text: 'Good question.', policyCategory: 'factual_question' }));
-    expect(calls).toHaveLength(1);
-    expect(r).toMatchObject({ posted: true, replyCommentId: 'Ugx123456789.NEW' });
+  const ok = (url: URL, init?: RequestInit, extra: { owner?: string; replies?: any[]; thread?: boolean } = {}) => {
+    if (url.pathname.endsWith('/channels')) return json({ items: [{ id: 'UCme' }] });
+    if (url.pathname.endsWith('/commentThreads')) return json({ items: extra.thread === false ? [] : [{ id: 'Ugx123456789', snippet: { channelId: extra.owner ?? 'UCme', videoId: 'vid1' } }] });
+    if (url.pathname.endsWith('/comments') && init?.method !== 'POST') return json({ items: extra.replies ?? [] });
+    expect(init?.method).toBe('POST');
+    expect(JSON.parse(String(init?.body))).toEqual({ snippet: { parentId: 'Ugx123456789', textOriginal: 'Good question.' } });
+    return json({ id: 'Ugx123456789.NEW', snippet: { textOriginal: 'Good question.' } });
+  };
+  const posts = (calls: Array<{ init?: RequestInit }>) => calls.filter((c) => c.init?.method === 'POST').length;
+  it('validates the parent, then posts one comments.insert and reports the new ID', async () => {
+    const { tools, calls } = harness((u, init) => ok(u, init), true);
+    const r = parse(await tools.get('unfaded_reply_to_comment')({ parentCommentId: 'Ugx123456789', text: '  Good question. ', policyCategory: 'factual_question' }));
+    expect(posts(calls)).toBe(1);
+    expect(r).toMatchObject({ posted: true, replyCommentId: 'Ugx123456789.NEW', videoId: 'vid1' });
+  });
+  it('rejects whitespace-only text with no request', async () => {
+    const { tools, calls } = harness(() => json({}), true);
+    const r = await tools.get('unfaded_reply_to_comment')({ parentCommentId: 'Ugx123456789', text: '    ', policyCategory: 'appreciation' });
+    expect(r.isError).toBe(true); expect(calls).toHaveLength(0);
+  });
+  it('refuses a parent on another channel and posts nothing', async () => {
+    const { tools, calls } = harness((u, init) => ok(u, init, { owner: 'UCother' }), true);
+    const r = await tools.get('unfaded_reply_to_comment')({ parentCommentId: 'Ugx123456789', text: 'Good question.', policyCategory: 'appreciation' });
+    expect(r.isError).toBe(true); expect(posts(calls)).toBe(0);
+  });
+  it('refuses a parent that is not a top-level thread (never creates a top-level comment)', async () => {
+    const { tools, calls } = harness((u, init) => ok(u, init, { thread: false }), true);
+    const r = await tools.get('unfaded_reply_to_comment')({ parentCommentId: 'Ugx123456789', text: 'Good question.', policyCategory: 'appreciation' });
+    expect(r.isError).toBe(true); expect(posts(calls)).toBe(0);
+  });
+  it('refuses a duplicate reply already posted by the channel', async () => {
+    const dup = [{ snippet: { authorChannelId: { value: 'UCme' }, textOriginal: 'good  question.' } }];
+    const { tools, calls } = harness((u, init) => ok(u, init, { replies: dup }), true);
+    const r = parse(await tools.get('unfaded_reply_to_comment')({ parentCommentId: 'Ugx123456789', text: 'Good question.', policyCategory: 'appreciation' }));
+    expect(r.posted).toBe(false); expect(posts(calls)).toBe(0);
   });
   it('reports posted:false with Google\'s error', async () => {
     const { tools } = harness(() => json({ error: { code: 403, errors: [{ reason: 'insufficientPermissions' }] } }, 403), true);

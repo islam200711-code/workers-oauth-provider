@@ -38,6 +38,9 @@ const GOOGLE_SCOPES = [
   'profile',
   'https://www.googleapis.com/auth/youtube',
   'https://www.googleapis.com/auth/yt-analytics.readonly',
+  // Comments API (commentThreads.list, comments.list, comments.insert) accepts only youtube.force-ssl.
+  // Server-side MCP tools expose read + reply only; no delete/edit/moderation/caption operations.
+  'https://www.googleapis.com/auth/youtube.force-ssl',
 ];
 
 const authorizationServer = new OAuthAuthorizationServer<Env>({

@@ -217,9 +217,28 @@ export function registerCommunityTools(server: ToolServer, deps: CommunityDeps) 
       if (!deps.hasWriteScope)
         return out({ error: 'This tool needs the mcp:write permission, which this connection was not granted.' }, true);
       if (!deps.token) return noToken();
+      const reply = text.trim();
+      if (reply.length < 2) return out({ posted: false, error: 'Reply text is empty.' }, true);
+      // Server-side guard 1: the parent must be an existing TOP-LEVEL comment on a video of the connected channel.
+      const ch = await call(deps, 'channels', { part: 'id', mine: 'true' });
+      if (!ch.ok) return out({ posted: false, step: 'channels.list', ...ch }, true);
+      const myChannel = ch.body.items?.[0]?.id;
+      const th = await call(deps, 'commentThreads', { part: 'snippet', id: parentCommentId, textFormat: 'plainText' });
+      if (!th.ok) return out({ posted: false, step: 'commentThreads.list', ...th }, true);
+      const thread = th.body.items?.[0];
+      if (!thread) return out({ posted: false, error: 'Parent is not an existing top-level comment thread; nothing was posted.' }, true);
+      const owner = thread.snippet?.channelId ?? thread.snippet?.topLevelComment?.snippet?.channelId;
+      if (!myChannel || owner !== myChannel)
+        return out({ posted: false, error: 'Parent comment is not on a video of the connected UNFADED channel; nothing was posted.' }, true);
+      // Server-side guard 2: no duplicate reply (same text already posted by the channel under this parent).
+      const existing = await pages(deps, 'comments', { part: 'snippet', parentId: parentCommentId, maxResults: '100', textFormat: 'plainText' }, 10);
+      if (existing.error) return out({ posted: false, step: 'comments.list', ...existing.error }, true);
+      const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
+      if (existing.items.some((c) => c.snippet?.authorChannelId?.value === myChannel && norm(c.snippet?.textOriginal ?? '') === norm(reply)))
+        return out({ posted: false, error: 'Duplicate: the channel already posted this reply under this comment; nothing was posted.' }, true);
       const r = await call(deps, 'comments', { part: 'snippet' }, {
         method: 'POST',
-        body: JSON.stringify({ snippet: { parentId: parentCommentId, textOriginal: text } }),
+        body: JSON.stringify({ snippet: { parentId: parentCommentId, textOriginal: reply } }),
       });
       if (!r.ok) return out({ posted: false, step: 'comments.insert', ...r }, true);
       return out({
@@ -228,7 +247,9 @@ export function registerCommunityTools(server: ToolServer, deps: CommunityDeps) 
         parentCommentId,
         policyCategory,
         publishedAt: r.body.snippet?.publishedAt ?? null,
-        text: r.body.snippet?.textOriginal ?? text,
+        text: r.body.snippet?.textOriginal ?? reply,
+        videoId: thread.snippet?.videoId ?? null,
+        apiResponse: r.body,
       });
     },
   );
