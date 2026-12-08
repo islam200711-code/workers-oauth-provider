@@ -3,6 +3,13 @@ name: Deploy UNFADED MCP Server
 
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: 'Which existing UNFADED Worker to deploy (default: mcp)'
+        required: false
+        default: mcp
+        type: choice
+        options: [mcp, auth]
 
 permissions:
   contents: read
@@ -25,7 +32,15 @@ jobs:
         run: npm ci
 
       - name: Deploy MCP Server
+        if: ${{ inputs.target != 'auth' }}
         run: npx wrangler deploy -c examples/split-workers/mcp-server/wrangler.jsonc --experimental-provision=false
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Deploy Auth Server (existing unfaded-auth-server; existing KV binding, vars and Worker secrets are kept)
+        if: ${{ inputs.target == 'auth' }}
+        run: npx wrangler deploy -c examples/split-workers/auth-server/wrangler.jsonc --experimental-provision=false
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
