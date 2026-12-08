@@ -10,6 +10,15 @@ interface Env {
   OAUTH_KV: KVNamespace;
   GOOGLE_CLIENT_ID: string;
   GOOGLE_CLIENT_SECRET: string;
+  /**
+   * Optional and NOT bound in production (wrangler.jsonc has no such service): when absent, Google is
+   * reached with the global fetch exactly as before. The e2e test binds it to a local Google stub.
+   */
+  GOOGLE?: Fetcher;
+}
+
+function googleFetch(env: Env, url: string, init?: RequestInit): Promise<Response> {
+  return env.GOOGLE ? env.GOOGLE.fetch(url, init) : fetch(url, init);
 }
 
 interface GoogleProps {
@@ -61,7 +70,7 @@ const authorizationServer = new OAuthAuthorizationServer<Env>({
     let response: Response;
 
     try {
-      response = await fetch('https://oauth2.googleapis.com/token', {
+      response = await googleFetch(env, 'https://oauth2.googleapis.com/token', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
@@ -254,7 +263,7 @@ async function googleCallback(request: Request, env: Env): Promise<Response> {
     return page('Login failed', 'Google did not return an authorization code.');
   }
 
-  const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
+  const tokenResponse = await googleFetch(env, 'https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
@@ -287,7 +296,7 @@ async function googleCallback(request: Request, env: Env): Promise<Response> {
     );
   }
 
-  const userResponse = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+  const userResponse = await googleFetch(env, 'https://openidconnect.googleapis.com/v1/userinfo', {
     headers: {
       Authorization: `Bearer ${tokens.access_token}`,
     },
